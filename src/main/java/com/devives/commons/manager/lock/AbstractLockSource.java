@@ -32,7 +32,17 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public abstract class AbstractLockSource<K> implements Manager.LockSource<K> {
 
+    /**
+     * Live map holding the reference-counted lock currently acquired for each key; an entry is removed once
+     * the last interest in the corresponding key is released.
+     */
     protected final Map<K, Manager.Lock> map_ = new ConcurrentHashMap<>();
+
+    /**
+     * Creates the source with an empty per-key lock map.
+     */
+    protected AbstractLockSource() {
+    }
 
     public final Manager.Lock acquire(final K key) {
         return map_.compute(key, (k, lock) -> {
@@ -58,8 +68,22 @@ public abstract class AbstractLockSource<K> implements Manager.LockSource<K> {
         });
     }
 
+    /**
+     * Creates a new lock instance for a key that has none yet; called by {@link #acquire} when the per-key
+     * map holds no lock for the key.
+     *
+     * @param <E> the concrete lock type
+     * @return the newly created lock
+     */
     protected abstract <E extends Manager.Lock> E doAcquireLock();
 
+    /**
+     * Hook invoked by {@link #release} just before a lock is dropped because the last interest in its key
+     * was released; the default implementation does nothing.
+     *
+     * @param <E>  the concrete lock type
+     * @param lock the lock being discarded
+     */
     protected <E extends Manager.Lock> void doReleaseLock(E lock) {
         // Do nothing.
     }
@@ -75,6 +99,12 @@ public abstract class AbstractLockSource<K> implements Manager.LockSource<K> {
          * Invariant: empty entry will not be dropped unless internalUsageCount is 0.
          */
         private int usageCount_ = 0;
+
+        /**
+         * Creates a lock with a zero usage count.
+         */
+        protected AbstractLock() {
+        }
 
         public int getUsageCount() {
             return usageCount_;

@@ -49,6 +49,8 @@ public final class IdentityWrapper<T> implements Serializable {
     }
 
     /**
+     * Returns the wrapped object.
+     *
      * @return the wrapped object
      */
     public T getObject() {

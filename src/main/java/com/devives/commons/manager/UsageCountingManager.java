@@ -40,6 +40,10 @@ public class UsageCountingManager<K, O> {
 
     private final InternalManager<K, O> internalManager_;
 
+    /**
+     * Создаёт менеджер с собственным синхронизированным издателем событий {@link Listener}
+     * и адаптером жизненного цикла по умолчанию.
+     */
     public UsageCountingManager() {
         this(new InternalManager<K, O>(Publishers
                 .<UsageCountingManager.Listener<O>>builder()
@@ -47,6 +51,11 @@ public class UsageCountingManager<K, O> {
                 .build()));
     }
 
+    /**
+     * Создаёт менеджер с собственным синхронизированным издателем событий {@link Listener}.
+     *
+     * @param defaultAdapter адаптер жизненного цикла объектов по умолчанию.
+     */
     public UsageCountingManager(ManagedAdapter<O> defaultAdapter) {
         this(new InternalManager<K, O>(Publishers
                 .<UsageCountingManager.Listener<O>>builder()
@@ -54,10 +63,21 @@ public class UsageCountingManager<K, O> {
                 .build(), defaultAdapter));
     }
 
+    /**
+     * Создаёт менеджер с явными издателем событий и адаптером по умолчанию.
+     *
+     * @param publisher      издатель событий {@link Listener}.
+     * @param defaultAdapter адаптер жизненного цикла объектов по умолчанию.
+     */
     public UsageCountingManager(Publisher<UsageCountingManager.Listener<O>> publisher, ManagedAdapter<O> defaultAdapter) {
         this(new InternalManager<K, O>(publisher, defaultAdapter));
     }
 
+    /**
+     * Внутренний конструктор для наследников: принимает уже настроенный внутренний менеджер.
+     *
+     * @param internalManager внутренний менеджер, которому делегируются операции.
+     */
     protected UsageCountingManager(InternalManager<K, O> internalManager) {
         internalManager_ = Objects.requireNonNull(internalManager, "internalManager");
     }
@@ -125,9 +145,9 @@ public class UsageCountingManager<K, O> {
      * <p>
      * На время выполнения метода {@code visitor} увеличивается счётчик использований объекта. За счёт этого гарантируется,
      * что объект не будет остановлен до завершения {@code visitor} со стороны автоматической выгрузки при обнулении
-     * счётчика в {@link #release(K)}.
+     * счётчика в {@link #release(Object)}.
      * <p>
-     * Явные операции {@link #remove(K)}, {@link #removeAll()}, {@link #clear()} — и замена объекта операцией
+     * Явные операции {@link #remove(Object)}, {@link #removeAll()}, {@link #clear()} — и замена объекта операцией
      * {@code put} — счётчик использований не учитывают и останавливают объект независимо от числа удержаний.
      * Это административные операции: они имеют приоритет над удержаниями, и полагаться на живость объекта
      * в {@code visitor} при параллельных явных удалениях нельзя (CM-35).
@@ -177,7 +197,7 @@ public class UsageCountingManager<K, O> {
      * Уменьшает счётчик использований объекта, соответствующего ключу {@code key}.
      * <p>
      * Токеном удержания является только ключ: метод заново находит запись по {@code key} и не сверяет
-     * идентичность ранее удерживаемого объекта. Удержание не переживает {@link #remove(K)}
+     * идентичность ранее удерживаемого объекта. Удержание не переживает {@link #remove(Object)}
      * (а также {@link #removeAll()}, {@link #clear()} и замену объекта операцией {@code put}):
      * если к моменту вызова запись по ключу отсутствует — бросается {@link NullPointerException};
      * если ключ к этому моменту занят новым объектом — счётчик списывается с новой записи,
@@ -296,31 +316,71 @@ public class UsageCountingManager<K, O> {
         void beforeRemoveItem(O object);
     }
 
+    /**
+     * Внутренний менеджер-делегат, которым управляет {@link UsageCountingManager}: расширяет
+     * {@link ConcurrentHashManager} учётом числа использований на запись
+     * ({@link InternalManager.CountingEntry}), флагом автоматической выгрузки неиспользуемых и
+     * публикацией {@link UsageCountingManager.Listener событий}.
+     *
+     * @param <K> тип ключа
+     * @param <O> тип управляемого объекта
+     */
     protected static class InternalManager<K, O> extends ConcurrentHashManager<K, O> {
         private volatile boolean removeUnusedObjects_ = true;
         private final Publisher<UsageCountingManager.Listener<O>> publisher_;
 
+        /**
+         * Создаёт менеджер с данным издателем событий и адаптером по умолчанию.
+         *
+         * @param publisher издатель событий {@link Listener}.
+         */
         public InternalManager(Publisher<UsageCountingManager.Listener<O>> publisher) {
             publisher_ = Objects.requireNonNull(publisher, "publisher");
         }
 
+        /**
+         * Создаёт менеджер с данным издателем событий и адаптером по умолчанию.
+         *
+         * @param publisher      издатель событий {@link Listener}.
+         * @param defaultAdapter адаптер жизненного цикла объектов по умолчанию.
+         */
         public InternalManager(Publisher<UsageCountingManager.Listener<O>> publisher, ManagedAdapter<O> defaultAdapter) {
             super(defaultAdapter);
             publisher_ = Objects.requireNonNull(publisher, "publisher");
         }
 
+        /**
+         * Возвращает признак автоматической выгрузки неиспользуемых объектов.
+         *
+         * @return {@code true}, если объекты с обнулённым счётчиком использований автоматически выгружаются.
+         */
         public boolean isRemoveUnusedObjects() {
             return removeUnusedObjects_;
         }
 
+        /**
+         * Включает или выключает автоматическую выгрузку объектов с обнулённым счётчиком использований.
+         *
+         * @param removeUnusedObjects {@code true} — выгрузка включена.
+         */
         public void setRemoveUnusedObjects(boolean removeUnusedObjects) {
             removeUnusedObjects_ = removeUnusedObjects;
         }
 
+        /**
+         * Добавляет слушателя событий счётчика использований.
+         *
+         * @param listener слушатель.
+         */
         public void addListener(UsageCountingManager.Listener<O> listener) {
             publisher_.getListeners().add(listener);
         }
 
+        /**
+         * Удаляет слушателя событий счётчика использований.
+         *
+         * @param listener слушатель.
+         */
         public void removeListener(UsageCountingManager.Listener<O> listener) {
             publisher_.getListeners().remove(listener);
         }
@@ -396,17 +456,44 @@ public class UsageCountingManager<K, O> {
             return entry.getUsages() == 0;
         }
 
+        /**
+         * Запись элемента, несущая счётчик использований объекта — основа решения о его выгрузке.
+         *
+         * @param <I> тип управляемого объекта.
+         */
         protected static class CountingEntry<I> extends Entry<I> {
             private final AtomicInteger usageCounter = new AtomicInteger();
 
+            /**
+             * Создаёт запись со счётчиком использований, равным нулю.
+             */
+            protected CountingEntry() {
+            }
+
+            /**
+             * Возвращает текущее значение счётчика использований.
+             *
+             * @return текущее значение счётчика использований.
+             */
             public int getUsages() {
                 return usageCounter.get();
             }
 
+            /**
+             * Увеличивает счётчик использований на единицу.
+             *
+             * @return новое значение счётчика.
+             */
             public int incUsages() {
                 return usageCounter.incrementAndGet();
             }
 
+            /**
+             * Уменьшает счётчик использований на единицу.
+             *
+             * @return новое значение счётчика.
+             * @throws RuntimeException если счётчик уже равен нулю — уход в минус означает потерянное удержание.
+             */
             public int decUsages() {
                 // Счетчик не может уйти в минус. Если ушел - где-то проглядели
                 return usageCounter.accumulateAndGet(-1, (x, dx) -> {

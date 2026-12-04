@@ -16,16 +16,38 @@
  */
 package com.devives.commons.manager;
 
+/**
+ * Signals an error in a {@link Manager} operation: an object requested by an absent key, a reentrant
+ * modification of a key that is in a lifecycle transition on the calling thread, or a failure collected
+ * from the start/stop/destroy phases while removing objects. When the operation wraps a user callback or a
+ * lifecycle failure, that failure is carried as the exception's cause.
+ */
 public class ManagerException extends Exception {
 
+    /**
+     * Constructs an exception with the specified detail message.
+     *
+     * @param message the detail message
+     */
     public ManagerException(String message) {
         super(message);
     }
 
+    /**
+     * Constructs an exception with the specified detail message and cause.
+     *
+     * @param message the detail message
+     * @param cause   the cause (may be {@code null})
+     */
     public ManagerException(String message, Throwable cause) {
         super(message, cause);
     }
 
+    /**
+     * Constructs an exception with the specified cause.
+     *
+     * @param cause the cause (may be {@code null})
+     */
     public ManagerException(Throwable cause) {
         super(cause);
     }

@@ -32,6 +32,13 @@ import java.io.Serializable;
 public final class SyncLockSource<K> extends AbstractLockSource<K> implements Serializable {
     private static final long serialVersionUID = 1L;
 
+    /**
+     * Creates a lock source that hands out one reentrant per-key monitor lock; read and write access to the
+     * same key share that lock, so readers never run concurrently.
+     */
+    public SyncLockSource() {
+    }
+
     @Override
     protected <E extends Manager.Lock> E doAcquireLock() {
         return (E) new SyncLock();
