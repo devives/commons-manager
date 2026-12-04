@@ -104,6 +104,11 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      */
     private transient Set<K> keySet_;
 
+    /**
+     * Creates a manager over the given entry map with a noop lock source, noop adapter and noop hooks.
+     *
+     * @param entryMap map holding the managed entries, must not be null
+     */
     protected AbstractManager(Map<K, Entry<O>> entryMap) {
         this(entryMap,
                 noopLockSource(),
@@ -111,6 +116,14 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
                 noopHooks());
     }
 
+    /**
+     * Creates a manager with the full set of collaborators; every argument is required.
+     *
+     * @param entryMap       map holding the managed entries
+     * @param lockSource     per-key lock source
+     * @param defaultAdapter adapter used when an operation does not pass one explicitly
+     * @param hooks          lifecycle hooks to notify
+     */
     protected AbstractManager(Map<K, Entry<O>> entryMap,
                               LockSource<K> lockSource,
                               ManagedAdapter<O> defaultAdapter,
@@ -164,18 +177,39 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         return vals;
     }
 
+    /**
+     * Creates the collection view of managed objects over the entries supplied by {@code valuesSupplier}.
+     *
+     * @param valuesSupplier supplier of the live collection of entries
+     * @return collection view exposing the objects of the supplied entries
+     */
     protected Collection<O> createValuesCollection(Supplier<Collection<Entry<O>>> valuesSupplier) {
         return new ValuesCollection<>(valuesSupplier);
     }
 
+    /**
+     * Read-only collection of the objects held by the entries of a live entry collection view.
+     *
+     * @param <O> type of managed object
+     */
     protected static class ValuesCollection<O> extends AbstractCollection<O> {
 
         private final Supplier<Collection<Entry<O>>> valuesSupplier_;
 
+        /**
+         * Creates the view over the entries supplied by {@code valuesSupplier}.
+         *
+         * @param valuesSupplier supplier of the live collection of entries, must not be null
+         */
         public ValuesCollection(Supplier<Collection<Entry<O>>> valuesSupplier) {
             valuesSupplier_ = Objects.requireNonNull(valuesSupplier);
         }
 
+        /**
+         * Returns the current live collection of entries.
+         *
+         * @return collection of entries backing this view
+         */
         protected Collection<Entry<O>> values() {
             return valuesSupplier_.get();
         }
@@ -346,6 +380,13 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         return entryMap_.size();
     }
 
+    /**
+     * Возвращает объект по ключу, перечитывая запись под read-локом ключа и уведомляя
+     * {@link #onEntryGot(Entry)}, если объект найден.
+     *
+     * @param key ключ объекта
+     * @return найденный объект или {@code null}.
+     */
     protected O doGet(K key) {
         try {
             return withKeyLock(key, entryLock -> withReadLock(entryLock, () -> {
@@ -365,6 +406,8 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
+     * Возвращает объект по ключу, оптимистично захватив запись до блокировки (CM-20): снимок,
+     * а не гарантия присутствия.
      *
      * @param key    ключ объекта
      * @param notify флаг, указывает на необходимость вызова внутреннего события {@link #onEntryGot(Entry)}.
@@ -391,6 +434,20 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         return result;
     }
 
+    /**
+     * Returns the object associated with the key, creating and initializing it via {@code factory} and
+     * {@code adapter} when the key is absent. The found branch reads under the key read lock and notifies
+     * {@link #onEntryGot(Entry)}; the creation branch upgrades to the write lock and runs
+     * {@link #doInitializeEntry(Object, Entry, ObjectFactory, ManagedAdapter)}.
+     *
+     * @param key     entry key
+     * @param factory object factory used when the key is absent
+     * @param adapter managed object adapter for a newly created object
+     * @return the existing or newly created object
+     * @throws Exception              if creation or initialization fails
+     * @throws ManagerException       if the key is transitioning on the current thread or its
+     *                                {@link #onEntryGot(Entry)} notification is running
+     */
     protected final O doComputeIfAbsent(final K key, final ObjectFactory<O> factory, final ManagedAdapter<O> adapter) throws Exception {
         assertKeyNotTransitioning(key);
         assertKeyNotInEntryGotCallback(key);
@@ -417,11 +474,18 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         return Objects.requireNonNull(defaultAdapter_, "The default managed adapter not set. It's must be passed in to manager constructor.");
     }
 
+    /**
+     * Returns the lifecycle hooks this manager notifies.
+     *
+     * @return the hooks passed to the constructor
+     */
     protected final Hooks<K, O> getHooks() {
         return hooks_;
     }
 
     /**
+     * Returns the entry mapped to the key in the internal entries map, without locking.
+     *
      * @param k the key whose associated value is to be returned
      * @return the value to which the specified key is mapped, or
      * {@code null} if this map contains no mapping for the key
@@ -433,6 +497,8 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
+     * Associates the entry with the key in the internal entries map, without locking.
+     *
      * @param k     key with which the specified value is to be associated
      * @param entry value to be associated with the specified key
      * @throws NullPointerException if the specified key or value is null
@@ -444,6 +510,9 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
+     * Removes the entry for the key from the internal entries map and clears its object-and-adapter
+     * reference, without locking.
+     *
      * @param k key whose mapping is to be removed from the map
      * @return the previous value associated with <code>key</code>, or
      * <code>null</code> if there was no mapping for <code>key</code>.
@@ -458,6 +527,13 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         return entry;
     }
 
+    /**
+     * Removes the entry for the key from the internal entries map without clearing it, under the caller's
+     * responsibility for the removed entry's lifecycle.
+     *
+     * @param k key whose mapping is to be removed from the map
+     * @return the previous entry associated with {@code k}, or {@code null}.
+     */
     protected final Entry<O> internalRemoveEntry(final K k) {
         return entryMap_.remove(k);
     }
@@ -474,6 +550,9 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      * If creation or startup of the new object fails, the previous object is <em>not</em> restored
      * and the {@code key} is removed from the manager; the failure is not rolled back.
      *
+     * @param key     entry key whose object is replaced
+     * @param factory object factory for the new object
+     * @param adapter managed object adapter for the new object
      * @return the previous instance of {@code O} if it was present, otherwise {@code null}.
      * @throws ManagerException if {@code key} is already in a lifecycle transition performed by the
      *                          current thread (reentrant replacement of a key being initialized or removed)
@@ -540,6 +619,15 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         }
     }
 
+    /**
+     * Deinitializes the object bound to the entry: notifies {@link #onEntryRemoving(Entry)}, stops it,
+     * removes and clears the entry from the manager, then destroys the object (CM-17). Errors of the
+     * removal and destroy phases are collected and thrown together.
+     *
+     * @param key   entry key
+     * @param entry entry whose object is deinitialized
+     * @throws Exception if {@code onEntryRemoving} rejects the removal or the stop/destroy phases fail
+     */
     protected final void doDeinitializeEntry(K key, Entry<O> entry) throws Exception {
         beginKeyTransition(key);
         try {
@@ -558,10 +646,22 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         }
     }
 
+    /**
+     * Creates a new entry via {@link #newEntry()} and requires the result to be non-null.
+     *
+     * @param <E> concrete entry type
+     * @return the newly created entry
+     */
     protected final <E extends Entry<O>> E doCreateEntry() {
         return Objects.requireNonNull(newEntry(), String.format("The `%s#newEntry()` method did not return an instance.", getClass().getCanonicalName()));
     }
 
+    /**
+     * Creates a new empty entry; override to provide a custom {@link Entry} implementation.
+     *
+     * @param <E> concrete entry type
+     * @return the newly created entry
+     */
     @SuppressWarnings("unchecked")
     protected <E extends Entry<O>> E newEntry() {
         return (E) new Entry<O>();
@@ -584,6 +684,16 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         return result;
     }
 
+    /**
+     * Removes the entry for the key under the key write lock, deinitializing its object via
+     * {@link #doRemoveEntry(Object, Entry)}.
+     *
+     * @param key entry key
+     * @return the removed object or {@code null} if the key is absent.
+     * @throws Exception              if the object stop/destroy phases fail
+     * @throws ManagerException       if the key is transitioning on the current thread or its
+     *                                {@link #onEntryGot(Entry)} notification is running
+     */
     protected O doRemove(K key) throws Exception {
         assertKeyNotTransitioning(key);
         assertKeyNotInEntryGotCallback(key);
@@ -598,12 +708,22 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         return result;
     }
 
+    /**
+     * Removes every entry through the {@link #doRemoveKeys(Iterable, Consumer)} protocol, collecting the
+     * removed objects.
+     *
+     * @return list of the removed objects.
+     */
     protected List<O> doRemoveAll() {
         final List<O> removedItemList = new ArrayList<>();
         doRemoveKeys(keysForIteration(), removedItemList::add);
         return removedItemList;
     }
 
+    /**
+     * Removes every entry through the {@link #doRemoveKeys(Iterable, Consumer)} protocol without
+     * collecting the removed objects.
+     */
     protected void doClear() {
         doRemoveKeys(keysForIteration(), null);
     }
@@ -668,10 +788,21 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         }
     }
 
+    /**
+     * Устанавливает лок ключа через {@link LockSource#acquire(Object)}.
+     *
+     * @param key ключ
+     * @return лок ключа
+     */
     protected final Lock acquireLock(K key) {
         return lockSource_.acquire(key);
     }
 
+    /**
+     * Снимает лок ключа через {@link LockSource#release(Object)}.
+     *
+     * @param key ключ
+     */
     protected final void releaseLock(K key) {
         lockSource_.release(key);
     }
@@ -684,6 +815,7 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      * {@link #withWriteLock(Lock, FailableSupplier)} и {@link #withUpgradedLock(Lock, FailableSupplier)}
      * внутри {@code action}.
      *
+     * @param <R>    тип результата операции
      * @param key    ключ
      * @param action тело операции, получающее лок ключа
      * @return результат {@code action}
@@ -699,7 +831,14 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Владелец пары lockRead/unlockRead: снятие строго в finally.
+     * Владелец пары lockRead/unlockRead: снятие строго в finally. Выполняет {@code action} под read-локом
+     * записи.
+     *
+     * @param <R>       тип результата {@code action}
+     * @param entryLock лок записи (ключа)
+     * @param action    тело секции чтения
+     * @return результат {@code action}
+     * @throws Exception если бросило {@code action} — unlockRead выполняется в finally
      */
     protected final <R> R withReadLock(Lock entryLock, FailableSupplier<R> action) throws Exception {
         entryLock.lockRead();
@@ -711,7 +850,14 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Владелец пары lockWrite/unlockWrite: снятие строго в finally.
+     * Владелец пары lockWrite/unlockWrite: снятие строго в finally. Выполняет {@code action} под write-локом
+     * записи.
+     *
+     * @param <R>       тип результата {@code action}
+     * @param entryLock лок записи (ключа)
+     * @param action    тело секции записи
+     * @return результат {@code action}
+     * @throws Exception если бросило {@code action} — unlockWrite выполняется в finally
      */
     protected final <R> R withWriteLock(Lock entryLock, FailableSupplier<R> action) throws Exception {
         entryLock.lockWrite();
@@ -729,6 +875,12 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      * не вызывается — по контракту {@link Lock#upgradeLock()} реализация обязана сама восстановить
      * read-аквизицию, которую внешний {@link #withReadLock(Lock, FailableSupplier)} уравновесит единственным
      * {@code unlockRead()}.
+     *
+     * @param <R>       тип результата {@code action}
+     * @param entryLock лок записи (ключа), чей read-лок вызывающий поток уже удерживает
+     * @param action    тело секции, выполняемой под апгрейднутым локом
+     * @return результат {@code action}
+     * @throws Exception если бросило {@code action} — downgradeLock выполняется в finally
      */
     protected final <R> R withUpgradedLock(Lock entryLock, FailableSupplier<R> action) throws Exception {
         entryLock.upgradeLock();
@@ -871,6 +1023,11 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
 
     }
 
+    /**
+     * Notifies that the record is being removed by invoking {@link #onEntryRemoving(Entry)}.
+     *
+     * @param entry the record
+     */
     protected final void notifyEntryRemoving(Entry<O> entry) {
         onEntryRemoving(entry);
     }
@@ -887,6 +1044,17 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
 
     }
 
+    /**
+     * Creates the object via {@code factory}, requires a non-null result, and notifies
+     * {@link Hooks#onObjectCreated(Object, Object)}. If the notification fails, the object is destroyed
+     * and the failure is rethrown.
+     *
+     * @param factory object factory
+     * @param adapter adapter used to destroy the object if the created-notification fails
+     * @param key     entry key, reported to the notification and the null-result error message
+     * @return the created object
+     * @throws Exception if the factory returns null or fails, or {@code onObjectCreated} throws
+     */
     protected final O doObjectCreate(ObjectFactory<O> factory, ManagedAdapter<O> adapter, K key) throws Exception {
         final O object = Objects.requireNonNull(
                 factory.createObject(),
@@ -900,6 +1068,16 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         return object;
     }
 
+    /**
+     * Starts the object: notifies {@link Hooks#onObjectStarting(Object)}, runs
+     * {@link ManagedAdapter#startObject(Object)}, notifies {@link Hooks#onObjectStarted(Object)}.
+     * A failure of {@code onObjectStarted} stops the object first; any start-phase failure is reported
+     * via {@link #internalFailObject(Object, ManagedAdapter, Throwable)} and rethrown.
+     *
+     * @param object  the object to start
+     * @param adapter the adapter performing the start
+     * @throws Exception if the start phase fails
+     */
     protected final void doStartObject(O object, ManagedAdapter<O> adapter) throws Exception {
         Try.runnable(() -> {
             hooks_.onObjectStarting(object);
@@ -916,10 +1094,26 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         }).run();
     }
 
+    /**
+     * Notifies {@link Hooks#onObjectFailure(Object, Throwable)} about a failed start/stop phase.
+     *
+     * @param object    the object whose phase failed
+     * @param adapter   the adapter the failed phase belonged to (not used; kept for symmetry)
+     * @param throwable the failure cause
+     * @throws Exception if the notification throws
+     */
     protected final void internalFailObject(O object, ManagedAdapter<O> adapter, Throwable throwable) throws Exception {
         getHooks().onObjectFailure(object, throwable);
     }
 
+    /**
+     * Stops the object via {@link #internalStopObject(Object, ManagedAdapter)}; a failure is reported
+     * via {@link #internalFailObject(Object, ManagedAdapter, Throwable)} and rethrown.
+     *
+     * @param object  the object to stop
+     * @param adapter the adapter performing the stop
+     * @throws Exception if the stop phase fails
+     */
     protected final void doStopObject(O object, ManagedAdapter<O> adapter) throws Exception {
         Try.runnable(() -> {
             internalStopObject(object, adapter);
@@ -929,6 +1123,15 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         }).run();
     }
 
+    /**
+     * Runs the stop phase: notifies {@link Hooks#onObjectStopping(Object)}, stops the object via
+     * {@link ManagedAdapter#stopObject(Object)}, notifies {@link Hooks#onObjectStopped(Object)}.
+     * All steps run in one collecting scope, so failures are aggregated into a single thrown exception.
+     *
+     * @param object  the object to stop
+     * @param adapter the adapter performing the stop
+     * @throws Exception if any stop-phase step failed
+     */
     protected final void internalStopObject(final O object, final ManagedAdapter<O> adapter) throws Exception {
         ExceptionUtils.collectAndThrow(
                 () -> hooks_.onObjectStopping(object),
@@ -940,6 +1143,15 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
         );
     }
 
+    /**
+     * Runs the destroy phase: notifies {@link Hooks#onObjectDestroying(Object)}, destroys the object via
+     * {@link ManagedAdapter#destroyObject(Object)}, notifies {@link Hooks#onObjectDestroyed(Object)}.
+     * All steps run in one collecting scope, so failures are aggregated into a single thrown exception.
+     *
+     * @param object  the object to destroy
+     * @param adapter the adapter performing the destroy
+     * @throws Exception if any destroy-phase step failed
+     */
     protected final void internalDestroyObject(O object, ManagedAdapter<O> adapter) throws Exception {
         ExceptionUtils.collectAndThrow(
                 () -> hooks_.onObjectDestroying(object),
@@ -955,9 +1167,21 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      */
     protected final static class ObjectAndAdapter<O> {
 
+        /**
+         * The managed object.
+         */
         public final O object;
+        /**
+         * The adapter managing the object's lifecycle.
+         */
         public final ManagedAdapter<O> adapter;
 
+        /**
+         * Creates an immutable pair; both arguments are required.
+         *
+         * @param object  the managed object
+         * @param adapter the object's lifecycle adapter
+         */
         public ObjectAndAdapter(O object, ManagedAdapter<O> adapter) {
             this.object = Objects.requireNonNull(object);
             this.adapter = Objects.requireNonNull(adapter);
@@ -965,17 +1189,39 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
 
     }
 
+    /**
+     * Map record holding a volatile reference to the object-and-adapter pair; the reference is {@code null}
+     * while the entry is unbound (not yet initialized or already cleared on removal).
+     *
+     * @param <O> type of managed object
+     */
     protected static class Entry<O> {
         /**
          * Volatile variable for the atomic non blocking read write operations.
          */
         private volatile ObjectAndAdapter<O> objectAndAdapter_ = null;
 
+        /**
+         * Creates an unbound entry.
+         */
+        public Entry() {
+        }
+
+        /**
+         * Returns the managed object of the current pair, or {@code null} if the entry is unbound.
+         *
+         * @return the managed object or {@code null}.
+         */
         public O getObject() {
             final ObjectAndAdapter<O> objectAndAdapter = objectAndAdapter_;
             return objectAndAdapter != null ? objectAndAdapter.object : null;
         }
 
+        /**
+         * Returns the current object-and-adapter pair, or {@code null} if the entry is unbound.
+         *
+         * @return the pair or {@code null}.
+         */
         public ObjectAndAdapter<O> getObjectAndAdapter() {
             return objectAndAdapter_;
         }

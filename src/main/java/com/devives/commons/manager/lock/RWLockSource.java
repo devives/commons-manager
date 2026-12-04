@@ -32,6 +32,9 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 public final class RWLockSource<K> extends AbstractLockSource<K> implements Serializable {
     private static final long serialVersionUID = 1L;
 
+    /**
+     * Fairness mode passed to the underlying {@link ReentrantReadWriteLock}.
+     */
     private final boolean fair_;
 
     /**

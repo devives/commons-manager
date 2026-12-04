@@ -299,6 +299,9 @@ public interface Manager<K, O> {
          *
          * @param key    key of the object being created
          * @param object the newly created object
+         * @throws Exception if this hook throws — the object is destroyed via
+         *                   {@link ManagedAdapter#destroyObject(Object)}, the creation fails, nothing is
+         *                   published under the key, and the exception propagates to the caller as-is
          */
         default void onObjectCreated(K key, O object) throws Exception {
 
@@ -314,6 +317,10 @@ public interface Manager<K, O> {
          * propagates to the caller — the transition is rolled back.
          *
          * @param object the object being started
+         * @throws Exception if this hook throws — {@link #onObjectFailure(Object, Throwable)} is
+         *                   notified with it, the entry is removed from the manager, the object is
+         *                   destroyed, and the exception propagates to the caller as-is (the transition
+         *                   is rolled back)
          */
         default void onObjectStarting(O object) throws Exception {
 
@@ -328,6 +335,11 @@ public interface Manager<K, O> {
          * propagates to the caller — the transition is rolled back.
          *
          * @param object the started object
+         * @throws Exception if this hook throws — the object is stopped (stop hooks and
+         *                   {@link ManagedAdapter#stopObject(Object)} run), {@link #onObjectFailure(Object, Throwable)}
+         *                   is notified, the entry is removed from the manager, the object is destroyed,
+         *                   and the exception propagates to the caller as-is (the transition is rolled
+         *                   back)
          */
         default void onObjectStarted(O object) throws Exception {
 
@@ -341,6 +353,8 @@ public interface Manager<K, O> {
          *
          * @param object     the object whose start or stop failed
          * @param throwable  the failure cause
+         * @throws Exception if this hook throws — its exception becomes the primary one and the
+         *                   original failure is attached to it as suppressed
          */
         default void onObjectFailure(O object, Throwable throwable) throws Exception {
 
@@ -357,6 +371,9 @@ public interface Manager<K, O> {
          * {@link #onObjectFailure(Object, Throwable)}.
          *
          * @param object the object being stopped
+         * @throws Exception if this hook throws — the adapter stop and {@link #onObjectStopped(Object)}
+         *                   are still attempted and the exceptions are aggregated and propagated to the
+         *                   caller as-is. The removal is not cancelled
          */
         default void onObjectStopping(O object) throws Exception {
 
@@ -367,6 +384,8 @@ public interface Manager<K, O> {
          * {@link #onObjectStopping(Object)}.
          *
          * @param object the stopped object
+         * @throws Exception if this hook throws — the exception is aggregated with the other stop-phase
+         *                   exceptions and propagated to the caller as-is. The removal is not cancelled
          */
         default void onObjectStopped(O object) throws Exception {
 
@@ -381,6 +400,9 @@ public interface Manager<K, O> {
          * undo the removal of the entry.
          *
          * @param object the object being destroyed
+         * @throws Exception if this hook throws — the adapter destroy and {@link #onObjectDestroyed(Object)}
+         *                   are still attempted and the exceptions are aggregated and propagated to the
+         *                   caller as-is. The removal of the entry is not undone
          */
         default void onObjectDestroying(O object) throws Exception {
 
@@ -391,6 +413,8 @@ public interface Manager<K, O> {
          * {@link #onObjectDestroying(Object)}.
          *
          * @param object the destroyed object
+         * @throws Exception if this hook throws — the exception is aggregated with the other
+         *                   destroy-phase exceptions and propagated to the caller as-is
          */
         default void onObjectDestroyed(O object) throws Exception {
 
@@ -436,12 +460,31 @@ public interface Manager<K, O> {
      */
     interface Lock {
 
+        /**
+         * Acquires the read lock of this key, blocking while the write lock is held by another thread.
+         * Acquisitions are recursive for the same thread, and a thread holding the write lock may
+         * acquire the read lock — the manager performs reentrant reads from user callbacks.
+         */
         void lockRead();
 
+        /**
+         * Releases one read-lock acquisition of the current thread, balancing a previous
+         * {@link #lockRead()}. Another thread must not be granted the write lock until this thread
+         * releases its outermost read acquisition.
+         */
         void unlockRead();
 
+        /**
+         * Acquires the write lock of this key, blocking until the key has no acquisitions held by other
+         * threads. The manager uses it to serialize lifecycle transitions of the key (start, stop,
+         * replacement, removal).
+         */
         void lockWrite();
 
+        /**
+         * Releases one write-lock acquisition of the current thread, balancing a previous
+         * {@link #lockWrite()}.
+         */
         void unlockWrite();
 
         /**
@@ -474,14 +517,38 @@ public interface Manager<K, O> {
         void downgradeLock();
     }
 
+    /**
+     * Returns a {@link LockSource} that performs no synchronization: {@code acquire} hands out a shared
+     * no-op {@link Lock} whose operations do nothing. For single-threaded managers or usage where
+     * external synchronization already guarantees safety.
+     *
+     * @param <K> type of key
+     * @return a lock source that never blocks
+     */
     static <K> LockSource<K> noopLockSource() {
         return new NoopLockSource<K>();
     }
 
+    /**
+     * Returns a {@link ManagedAdapter} whose start and stop do nothing and whose destroy is the no-op
+     * default: managed objects pass their lifecycle without adapter calls. Used as the default adapter
+     * by the constructors of {@link AbstractManager} that take no adapter.
+     *
+     * @param <O> type of managed object
+     * @return an adapter with no-op lifecycle callbacks
+     */
     static <O> ManagedAdapter<O> noopManagedAdapter() {
         return new NoopManagedAdapter<O>();
     }
 
+    /**
+     * Returns a {@link Hooks} instance that runs no lifecycle callbacks: all methods are the no-op
+     * interface defaults.
+     *
+     * @param <K> type of key
+     * @param <O> type of managed object
+     * @return hooks that do nothing
+     */
     static <K, O> Hooks<K, O> noopHooks() {
         return new NoopHooks<>();
     }

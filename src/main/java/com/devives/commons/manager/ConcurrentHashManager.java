@@ -37,34 +37,85 @@ import static com.devives.commons.manager.Manager.noopManagedAdapter;
  */
 public class ConcurrentHashManager<K, O> extends AbstractManager<K, O> {
 
+    /**
+     * Creates a thread-safe manager backed by a {@link ConcurrentHashMap} with a non-fair
+     * {@link RWLockSource} for per-key locking and a noop adapter and hooks.
+     */
     public ConcurrentHashManager() {
         super(new ConcurrentHashMap<>(), new RWLockSource<K>(false), noopManagedAdapter(), noopHooks());
     }
 
+    /**
+     * Creates a thread-safe manager ({@link ConcurrentHashMap}, non-fair {@link RWLockSource}) that notifies
+     * the given lifecycle hooks and uses a noop managed adapter.
+     *
+     * @param lifecycleHooks lifecycle hooks to notify
+     */
     public ConcurrentHashManager(Hooks<K, O> lifecycleHooks) {
         super(new ConcurrentHashMap<>(), new RWLockSource<K>(false), noopManagedAdapter(), lifecycleHooks);
     }
 
+    /**
+     * Creates a thread-safe manager ({@link ConcurrentHashMap}, non-fair {@link RWLockSource}) that uses the
+     * given default adapter for operations not passing one and notifies noop hooks.
+     *
+     * @param defaultAdapter adapter used when an operation does not pass one explicitly
+     */
     public ConcurrentHashManager(ManagedAdapter<O> defaultAdapter) {
         super(new ConcurrentHashMap<>(), new RWLockSource<K>(false), defaultAdapter, noopHooks());
     }
 
+    /**
+     * Creates a thread-safe manager ({@link ConcurrentHashMap}, non-fair {@link RWLockSource}) with the
+     * given default adapter and lifecycle hooks.
+     *
+     * @param defaultAdapter adapter used when an operation does not pass one explicitly
+     * @param lifecycleHooks lifecycle hooks to notify
+     */
     public ConcurrentHashManager(ManagedAdapter<O> defaultAdapter, Hooks<K, O> lifecycleHooks) {
         super(new ConcurrentHashMap<>(), new RWLockSource<K>(false), defaultAdapter, lifecycleHooks);
     }
 
+    /**
+     * Creates a thread-safe manager backed by a {@link ConcurrentHashMap} with the given per-key lock
+     * source and a noop adapter and hooks.
+     *
+     * @param lockSource provider of per-key locks for lifecycle synchronization
+     */
     public ConcurrentHashManager(AbstractLockSource<K> lockSource) {
         super(new ConcurrentHashMap<>(), lockSource, noopManagedAdapter(), noopHooks());
     }
 
+    /**
+     * Creates a thread-safe manager backed by a {@link ConcurrentHashMap} with the given lock source and
+     * lifecycle hooks and a noop managed adapter.
+     *
+     * @param lockSource     provider of per-key locks for lifecycle synchronization
+     * @param lifecycleHooks lifecycle hooks to notify
+     */
     public ConcurrentHashManager(AbstractLockSource<K> lockSource, Hooks<K, O> lifecycleHooks) {
         super(new ConcurrentHashMap<>(), lockSource, noopManagedAdapter(), lifecycleHooks);
     }
 
+    /**
+     * Creates a thread-safe manager backed by a {@link ConcurrentHashMap} with the given lock source and
+     * default adapter and noop hooks.
+     *
+     * @param lockSource     provider of per-key locks for lifecycle synchronization
+     * @param defaultAdapter adapter used when an operation does not pass one explicitly
+     */
     public ConcurrentHashManager(AbstractLockSource<K> lockSource, ManagedAdapter<O> defaultAdapter) {
         super(new ConcurrentHashMap<>(), lockSource, defaultAdapter, noopHooks());
     }
 
+    /**
+     * Protected entry point for subclasses: creates a manager backed by a {@link ConcurrentHashMap} with
+     * the full set of collaborators.
+     *
+     * @param lockSource     provider of per-key locks for lifecycle synchronization
+     * @param defaultAdapter adapter used when an operation does not pass one explicitly
+     * @param lifecycleHooks lifecycle hooks to notify
+     */
     protected ConcurrentHashManager(AbstractLockSource<K> lockSource, ManagedAdapter<O> defaultAdapter, Hooks<K, O> lifecycleHooks) {
         super(new ConcurrentHashMap<>(), lockSource, defaultAdapter, lifecycleHooks);
     }
@@ -84,8 +135,19 @@ public class ConcurrentHashManager<K, O> extends AbstractManager<K, O> {
         return new ValuesCollection<>(valuesSupplier);
     }
 
+    /**
+     * Потокобезопасное представление значений {@link ConcurrentHashManager}: итератор пропускает записи,
+     * объект которых в момент обхода равен {@code null}, и всегда выдаёт ненулевые значения.
+     *
+     * @param <O> тип управляемого объекта
+     */
     protected static class ValuesCollection<O> extends AbstractManager.ValuesCollection<O> {
 
+        /**
+         * Создаёт представление над коллекцией записей, возвращаемой {@code valuesSupplier}.
+         *
+         * @param valuesSupplier поставщик живой коллекции записей
+         */
         public ValuesCollection(Supplier<Collection<Entry<O>>> valuesSupplier) {
             super(valuesSupplier);
         }

@@ -30,7 +30,16 @@ import java.io.Serializable;
 public final class NoopLockSource<K> implements Manager.LockSource<K>, Serializable {
     private static final long serialVersionUID = 1L;
 
+    /**
+     * Single no-op lock handed out to every key; no synchronization occurs.
+     */
     private final Manager.Lock noopLock = new NoopLock();
+
+    /**
+     * Creates a lock source that hands out a single shared no-op lock and performs no synchronization.
+     */
+    public NoopLockSource() {
+    }
 
     @Override
     public Manager.Lock acquire(final K k) {

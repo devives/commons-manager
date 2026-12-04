@@ -25,10 +25,45 @@ package com.devives.commons.manager;
  */
 public interface ManagedAdapter<O> {
 
+    /**
+     * Starts the object. Called by the manager in the start phase of the key's lifecycle transition,
+     * after {@link Manager.Hooks#onObjectStarting(Object)} and before
+     * {@link Manager.Hooks#onObjectStarted(Object)}, while the manager holds the write lock for the key.
+     *
+     * @param object the object to start
+     * @throws Exception if the start failed — {@link Manager.Hooks#onObjectFailure(Object, Throwable)}
+     *                   is notified, the entry is removed from the manager, the object is destroyed,
+     *                   and the exception propagates to the caller of the operation as-is (the
+     *                   transition is rolled back)
+     */
     void startObject(O object) throws Exception;
 
+    /**
+     * Stops the object. Called by the manager in the stop phase of the key's lifecycle transition,
+     * after {@link Manager.Hooks#onObjectStopping(Object)} and before
+     * {@link Manager.Hooks#onObjectStopped(Object)}, in the same collecting scope.
+     *
+     * @param object the object to stop
+     * @throws Exception if the stop failed — the exception is aggregated with the other stop-phase
+     *                   exceptions and propagated to the caller of the operation as-is. The removal is
+     *                   not cancelled; during rollback of a failed initialization the failure is
+     *                   additionally notified via {@link Manager.Hooks#onObjectFailure(Object, Throwable)}
+     */
     void stopObject(O object) throws Exception;
 
+    /**
+     * Destroys the object, releasing its resources. The default implementation does nothing.
+     * <p>
+     * Called by the manager in the destroy phase of a lifecycle transition, when the object is being
+     * dropped — after the entry has been removed from the manager (on a creation-phase rollback the
+     * entry was never published) — in the collecting scope shared with
+     * {@link Manager.Hooks#onObjectDestroying(Object)} and {@link Manager.Hooks#onObjectDestroyed(Object)}.
+     *
+     * @param object the object to destroy
+     * @throws Exception if the destroy failed — the exception is aggregated with the other
+     *                   destroy-phase exceptions and thrown to the caller of the operation as-is.
+     *                   The removal is not undone
+     */
     default void destroyObject(O object) throws Exception {
 
     }

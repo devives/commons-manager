@@ -29,18 +29,40 @@ import static com.devives.commons.manager.Manager.*;
  */
 public class HashManager<K, O> extends AbstractManager<K, O> {
 
+    /**
+     * Creates a single-threaded manager backed by a {@link HashMap} with no locking and a noop adapter and hooks.
+     */
     public HashManager() {
         super(new HashMap<>());
     }
 
+    /**
+     * Creates a single-threaded manager ({@link HashMap}, no locking) that notifies the given lifecycle
+     * hooks and uses a noop managed adapter.
+     *
+     * @param lifecycleHooks lifecycle hooks to notify
+     */
     public HashManager(Hooks<K, O> lifecycleHooks) {
         super(new HashMap<>(), noopLockSource(), noopManagedAdapter(), lifecycleHooks);
     }
 
+    /**
+     * Creates a single-threaded manager ({@link HashMap}, no locking) that uses the given default adapter
+     * for operations not passing one and notifies noop hooks.
+     *
+     * @param defaultAdapter adapter used when an operation does not pass one explicitly
+     */
     public HashManager(ManagedAdapter<O> defaultAdapter) {
         super(new HashMap<>(), noopLockSource(), defaultAdapter, noopHooks());
     }
 
+    /**
+     * Creates a single-threaded manager ({@link HashMap}, no locking) with the given default adapter and
+     * lifecycle hooks.
+     *
+     * @param defaultAdapter adapter used when an operation does not pass one explicitly
+     * @param lifecycleHooks lifecycle hooks to notify
+     */
     public HashManager(ManagedAdapter<O> defaultAdapter, Hooks<K, O> lifecycleHooks) {
         super(new HashMap<>(), noopLockSource(), defaultAdapter, lifecycleHooks);
     }

@@ -20,6 +20,8 @@ import java.io.Serializable;
 
 /**
  * A do-nothing managed object adapter.
+ *
+ * @param <O> managed object type
  */
 final class NoopManagedAdapter<O> implements ManagedAdapter<O>, Serializable {
     private static final long serialVersionUID = 1L;
