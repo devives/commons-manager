@@ -7,7 +7,7 @@ plugins {
 
 group = 'com.devives'
 archivesBaseName = "devive-commons-manager"
-version = '0.9.2'
+version = '0.10.0'
 
 sourceCompatibility = JavaVersion.VERSION_1_8
 targetCompatibility = JavaVersion.VERSION_1_8
@@ -29,8 +29,8 @@ dependencies {
         api(project(path: ':commons-lang'))
         testImplementation(project(path: ':commons-lang', configuration: 'testArtifacts'))
     } else {
-        api("com.devives:devive-commons-lang:0.9.2")
-        testImplementation("com.devives:devive-commons-lang:0.9.2:tests")
+        api("com.devives:devive-commons-lang:0.10.0")
+        testImplementation("com.devives:devive-commons-lang:0.10.0:tests")
     }
     testImplementation platform('org.junit:junit-bom:5.9.1')
     testImplementation 'org.junit.jupiter:junit-jupiter'
