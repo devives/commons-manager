@@ -129,6 +129,10 @@ public interface Manager<K, O> {
      * before the new one is created and started. If creation or startup of the new instance fails,
      * the exception propagates, the previous instance is <em>not</em> restored, and the {@code key}
      * is no longer associated with a value.
+     * <p>
+     * If the previous instance's closure is refused with {@link AbortClosingObjectException}, the
+     * replacement is cancelled: the refusal's cause propagates, the new instance is not created and
+     * the {@code key} keeps its previous, still-running instance.
      *
      * @param key     key
      * @param factory the object factory.
@@ -145,6 +149,10 @@ public interface Manager<K, O> {
      * before the new one is created and started. If creation or startup of the new instance fails,
      * the exception propagates, the previous instance is <em>not</em> restored, and the {@code key}
      * is no longer associated with a value.
+     * <p>
+     * If the previous instance's closure is refused with {@link AbortClosingObjectException}, the
+     * replacement is cancelled: the refusal's cause propagates, the new instance is not created and
+     * the {@code key} keeps its previous, still-running instance.
      *
      * @param key     key
      * @param factory the supplier to compute an objects factory.
@@ -161,6 +169,10 @@ public interface Manager<K, O> {
      * before the new one is created and started. If creation or startup of the new instance fails,
      * the exception propagates, the previous instance is <em>not</em> restored, and the {@code key}
      * is no longer associated with a value.
+     * <p>
+     * If the previous instance's closure is refused with {@link AbortClosingObjectException}, the
+     * replacement is cancelled: the refusal's cause propagates, the new instance is not created and
+     * the {@code key} keeps its previous, still-running instance.
      *
      * @param key     key
      * @param factory the supplier to compute an objects factory.
@@ -178,6 +190,10 @@ public interface Manager<K, O> {
      * before the new one is created and started. If creation or startup of the new instance fails,
      * the exception propagates, the previous instance is <em>not</em> restored, and the {@code key}
      * is no longer associated with a value.
+     * <p>
+     * If the previous instance's closure is refused with {@link AbortClosingObjectException}, the
+     * replacement is cancelled: the refusal's cause propagates, the new instance is not created and
+     * the {@code key} keeps its previous, still-running instance.
      *
      * @param key            key
      * @param managedFactory the supplier to compute an objects factory.
@@ -187,6 +203,9 @@ public interface Manager<K, O> {
 
     /**
      * Removes a key and its corresponding object from the manager.
+     * <p>
+     * If the closure of the object is refused with {@link AbortClosingObjectException}, the removal
+     * is cancelled: the refusal's cause propagates and the {@code key} keeps its instance.
      *
      * @param key key
      * @return instance of {@code O} or {@code null}.
@@ -195,6 +214,9 @@ public interface Manager<K, O> {
 
     /**
      * Remove all instances from manager.
+     * <p>
+     * A key whose closure the adapter refuses with {@link AbortClosingObjectException} is kept in the
+     * manager and reported among the per-key failures; the remaining keys are still processed.
      *
      * @return a list containing all removed instances.
      */
@@ -202,6 +224,9 @@ public interface Manager<K, O> {
 
     /**
      * Remove all instances from manager.
+     * <p>
+     * A key whose closure the adapter refuses with {@link AbortClosingObjectException} is kept in the
+     * manager and reported among the per-key failures; the remaining keys are still processed.
      */
     void clear();
 
@@ -346,15 +371,27 @@ public interface Manager<K, O> {
         }
 
         /**
-         * Called when starting or stopping the object failed, with the failure cause.
+         * Called when starting or stopping the object failed, with the failure cause. Also called on a
+         * controlled refusal to close the object: when {@link ManagedAdapter#stopObject(Object)} throws
+         * {@link AbortClosingObjectException}, this hook is notified with the refusal itself as the
+         * {@code throwable}, while the removal is cancelled rather than failed.
          * <p>
-         * If this method throws, its exception becomes the primary one and the original failure is
-         * attached to it as suppressed.
+         * If this method throws on a start-phase failure, its exception becomes the primary one and the
+         * original failure is attached to it as suppressed. On stop-phase failures and refusals the
+         * original throwable stays primary and the hook exception is attached to it as suppressed
+         * (a hook returning the very instance it was given is skipped as self-suppression).
+         * Errors are never aggregated: an {@link Error} thrown by this hook stays primary (the original
+         * failure is attached to it, so bulk operations abort on VirtualMachineError). A
+         * {@link VirtualMachineError} that terminated the phase itself is reported here like any other
+         * throwable — this hook doubles as the rollback channel for resources allocated by
+         * {@link #onObjectStarting(Object)}/{@link #onObjectCreated}, so implementations must be
+         * VME-safe — and the hook exception cannot supersede such a VME: it is attached to it as
+         * suppressed (CM-44).
          *
          * @param object     the object whose start or stop failed
-         * @param throwable  the failure cause
-         * @throws Exception if this hook throws — its exception becomes the primary one and the
-         *                   original failure is attached to it as suppressed
+         * @param throwable  the failure cause; {@link AbortClosingObjectException} on a controlled refusal
+         * @throws Exception if this hook throws — attached as suppressed to the original on the stop
+         *                   path, or made primary with the original attached on the start path
          */
         default void onObjectFailure(O object, Throwable throwable) throws Exception {
 
@@ -362,18 +399,28 @@ public interface Manager<K, O> {
 
         /**
          * Called before {@link ManagedAdapter#stopObject(Object)}. Both run in a collecting scope: if
-         * this method throws, the adapter stop and {@link #onObjectStopped(Object)} are still attempted
-         * and the exceptions are aggregated.
+         * this method throws an exception other than {@link AbortClosingObjectException}, the adapter
+         * stop and {@link #onObjectStopped(Object)} are still attempted and the exceptions are
+         * aggregated.
          * <p>
          * A stop-phase exception does not cancel the removal: during deinitialization the entry is
          * removed and the object is destroyed regardless, and the aggregated exception propagates to
-         * the caller. During rollback of a failed initialization a stop failure additionally notifies
-         * {@link #onObjectFailure(Object, Throwable)}.
+         * the caller. Any stop-phase failure — during deinitialization as well as during rollback of
+         * a failed initialization — is additionally reported via {@link #onObjectFailure(Object, Throwable)}.
+         * <p>
+         * Carve-out: an {@link AbortClosingObjectException} thrown by this hook is treated as a refusal
+         * exactly like the one from {@link ManagedAdapter#stopObject(Object)}: the rest of the stop
+         * phase does not run, the removal is cancelled, and the refusal is reported to
+         * {@link #onObjectFailure(Object, Throwable)} — as-is where a refusal is honored, unwrapped to
+         * its refusal cause on rollback paths where the entry must be destroyed. A hook that only wants
+         * to report a failure must not throw the refusal marker.
          *
          * @param object the object being stopped
-         * @throws Exception if this hook throws — the adapter stop and {@link #onObjectStopped(Object)}
-         *                   are still attempted and the exceptions are aggregated and propagated to the
-         *                   caller as-is. The removal is not cancelled
+         * @throws AbortClosingObjectException if this hook refuses the stop: the adapter stop and
+         *                   {@link #onObjectStopped(Object)} are skipped and the removal is cancelled
+         * @throws Exception if this hook throws any other exception — the adapter stop and
+         *                   {@link #onObjectStopped(Object)} are still attempted and the exceptions are
+         *                   aggregated and propagated to the caller as-is. The removal is not cancelled
          */
         default void onObjectStopping(O object) throws Exception {
 
@@ -383,7 +430,7 @@ public interface Manager<K, O> {
          * Called after {@link ManagedAdapter#stopObject(Object)}, in the same collecting scope as
          * {@link #onObjectStopping(Object)}.
          *
-         * @param object the stopped object
+         * @param object the stopped object.
          * @throws Exception if this hook throws — the exception is aggregated with the other stop-phase
          *                   exceptions and propagated to the caller as-is. The removal is not cancelled
          */

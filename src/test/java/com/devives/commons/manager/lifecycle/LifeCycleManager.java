@@ -97,7 +97,10 @@ final class LifeCycleManager<O extends LifeCycle> extends AbstractCloseable impl
      * @param object managed object.
      */
     public void remove(O object) {
-        final Object key = object2keyMap_.remove(new IdentityWrapper<>(object));
+        // Только поиск: связь объект→ключ снимает хук onObjectDestroying при реальном разрушении.
+        // Снятие её до попытки остановки оставляло повторный close() без ключа после отказа
+        // остановки (AbortClosingObjectException по таймауту) — тот становился молча no-op.
+        final Object key = object2keyMap_.get(new IdentityWrapper<>(object));
         if (key != null) {
             O removed = internalManager_.remove(key);
             assert object.equals(removed);

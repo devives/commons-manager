@@ -24,6 +24,8 @@ package com.devives.commons.manager;
  */
 public class ManagerException extends Exception {
 
+    private static final long serialVersionUID = 5834876248573764686L;
+
     /**
      * Constructs an exception with the specified detail message.
      *

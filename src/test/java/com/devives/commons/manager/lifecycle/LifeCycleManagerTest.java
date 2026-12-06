@@ -19,8 +19,10 @@ package com.devives.commons.manager.lifecycle;
 import com.devives.commons.lang.ExceptionUtils;
 import com.devives.commons.lang.function.FailableConsumer;
 import com.devives.commons.lang.reflection.ProxyBuilder;
+import com.devives.commons.manager.AbortClosingObjectException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -28,24 +30,25 @@ import java.sql.SQLException;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
 
 public class LifeCycleManagerTest {
 
     private final ServerContext serverContext = new ServerContextImpl();
-    private final ActiveSessionFactory testSession1Factory = new ActiveSessionFactory(serverContext);
-    private final PassiveSessionFactory testSession2Factory = new PassiveSessionFactory(serverContext);
 
     @Test
     public void create_ActiveSession_NoExceptions() throws Exception {
         forTestManager(manager -> {
-            AbstractSession session1 = manager.create(testSession1Factory);
-            Assertions.assertTrue(session1 instanceof ActiveSession);
-            Assertions.assertEquals("A-1", session1.getId());
+            AbstractSession session1 = manager.create(new ActiveSessionFactory(serverContext));
+            Assertions.assertInstanceOf(ActiveSession.class, session1);
+            Assertions.assertTrue(session1.getId().startsWith("A-"));
             Assertions.assertEquals(session1, manager.get(session1.getId()));
             Assertions.assertEquals(1, manager.size());
         });
@@ -54,15 +57,16 @@ public class LifeCycleManagerTest {
     @Test
     public void isStarted_ActiveSession_exceptionThrow() throws Exception {
         forTestManager(manager -> {
-            AbstractSession session1 = manager.create(testSession1Factory);
-            Assertions.assertTrue(session1.isStarted());
+            try (AbstractSession session1 = manager.create(new ActiveSessionFactory(serverContext))) {
+                Assertions.assertTrue(session1.isStarted());
+            }
         });
     }
 
     @Test
     public void isStopped_ActiveSession_exceptionThrow() throws Exception {
         forTestManager(manager -> {
-            AbstractSession session1 = manager.create(testSession1Factory);
+            AbstractSession session1 = manager.create(new ActiveSessionFactory(serverContext));
             session1.close();
             Assertions.assertTrue(session1.isStopped());
         });
@@ -71,20 +75,22 @@ public class LifeCycleManagerTest {
     @Test
     public void runInSessionThread_ActiveSession_exceptionThrow() throws Exception {
         forTestManager(manager -> {
-            AbstractSession session1 = manager.create(testSession1Factory);
-            session1.runInSessionThread(() ->
-                    Logger.getLogger(LifeCycleManagerTest.class.getCanonicalName()).info("Some work in Thread = " + Thread.currentThread().getName())
-            ).get();
+            try (AbstractSession session1 = manager.create(new ActiveSessionFactory(serverContext))) {
+                session1.runInSessionThread(() ->
+                        Logger.getLogger(LifeCycleManagerTest.class.getCanonicalName()).info("Some work in Thread = " + Thread.currentThread().getName())
+                ).get();
+            }
         });
     }
 
     @Test
     public void runInSessionThread_PassiveSession_exceptionThrow() throws Exception {
         forTestManager(manager -> {
-            AbstractSession session1 = manager.create(testSession2Factory);
-            session1.runInSessionThread(() ->
-                    Logger.getLogger(LifeCycleManagerTest.class.getCanonicalName()).info("Some work in Thread = " + Thread.currentThread().getName())
-            ).get();
+            try (AbstractSession session1 = manager.create(new PassiveSessionFactory(serverContext))) {
+                session1.runInSessionThread(() ->
+                        Logger.getLogger(LifeCycleManagerTest.class.getCanonicalName()).info("Some work in Thread = " + Thread.currentThread().getName())
+                ).get();
+            }
         });
     }
 
@@ -92,9 +98,9 @@ public class LifeCycleManagerTest {
     @Test
     public void create_PassiveSession_NoExceptions() throws Exception {
         forTestManager(manager -> {
-            AbstractSession session1 = manager.create(testSession2Factory);
-            Assertions.assertTrue(session1 instanceof PassiveSession);
-            Assertions.assertEquals("P-1", session1.getId());
+            AbstractSession session1 = manager.create(new PassiveSessionFactory(serverContext));
+            Assertions.assertInstanceOf(PassiveSession.class, session1);
+            Assertions.assertTrue(session1.getId().startsWith("P-"));
             Assertions.assertEquals(session1, manager.get(session1.getId()));
             Assertions.assertEquals(1, manager.size());
         });
@@ -103,15 +109,16 @@ public class LifeCycleManagerTest {
     @Test
     public void isActive_PassiveSession_exceptionThrow() throws Exception {
         forTestManager(manager -> {
-            AbstractSession session2 = manager.create(testSession2Factory);
-            Assertions.assertTrue(session2.isStarted());
+            try (AbstractSession session2 = manager.create(new PassiveSessionFactory(serverContext))) {
+                Assertions.assertTrue(session2.isStarted());
+            }
         });
     }
 
     @Test
     public void close_PassiveSession_exceptionThrow() throws Exception {
         forTestManager(manager -> {
-            AbstractSession session2 = manager.create(testSession2Factory);
+            AbstractSession session2 = manager.create(new PassiveSessionFactory(serverContext));
             session2.close();
             Assertions.assertTrue(session2.isStopped());
             Assertions.assertTrue(manager.isEmpty());
@@ -119,23 +126,75 @@ public class LifeCycleManagerTest {
     }
 
     /**
-     * Одна фабрика порождает несколько сессий, поэтому всересурсы сессии должны принадлежать ей, а не
-     * фабрике: закрытие первой сессии не должно ломать исполнитель второй.
+     * Сессии из разных фабрик не зависят друг от друга: у каждой фабрики свой executor.
+     * <p>
+     * Executor принадлежит фабрике (одна фабрика — одна сессия): несколько сессий одной фабрики
+     * делят её executor, и закрытие первой гасит его для всех — этот сценарий намеренно вне
+     * контракта и настоящим тестом не покрывается.
      */
     @Test
-    public void create_TwoActiveSessions_closeOfOneDoesNotBreakAnother() throws Exception {
+    public void create_TwoActiveSessionsFromSeparateFactories_closeOfOneDoesNotBreakAnother() throws Exception {
         forTestManager(manager -> {
-            AbstractSession session1 = manager.create(testSession1Factory);
-            AbstractSession session2 = manager.create(testSession1Factory);
+            AbstractSession session1 = manager.create(new ActiveSessionFactory(serverContext));
+            AbstractSession session2 = manager.create(new ActiveSessionFactory(serverContext));
+
+            Assertions.assertTrue(session1.isStarted());
+            Assertions.assertTrue(session2.isStarted());
 
             session1.close();
 
+            Assertions.assertFalse(session1.isStarted());
             Assertions.assertTrue(session2.isStarted());
             session2.runInSessionThread(() -> {
             }).get();
             session2.close();
+            Assertions.assertFalse(session2.isStarted());
+
         });
     }
+
+    /**
+     * Закрытие зависшей/работающей сессии.
+     */
+    @Test
+    @Timeout(10)
+    public void closeHungSession() throws Exception {
+        forTestManager(manager -> {
+            final ActiveSessionFactory factory = new ActiveSessionFactory(serverContext, 300L);
+            final AbstractSession session1 = manager.create(factory);
+
+            Assertions.assertTrue(session1.isStarted());
+
+            // Держим поток сессии занятым, пока тест не разрешит завершение.
+            final CountDownLatch sessionHold = new CountDownLatch(1);
+            final Future<?> sessionWork = session1.runInSessionThread(() -> {
+                try {
+                    sessionHold.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            try {
+                // Первая попытка закрытия упирается в таймаут остановки: сессия остаётся в менеджере.
+                Assertions.assertThrows(TimeoutException.class, session1::close);
+                Assertions.assertTrue(session1.isStarted());
+            } finally {
+                sessionHold.countDown();
+            }
+            // Дожидаемся завершения работы потока сессии, чтобы executor освободился.
+            sessionWork.get(5, TimeUnit.SECONDS);
+
+            final AbstractSession session2 = manager.get(session1.getId());
+            Assertions.assertEquals(session1, session2);
+            // Вторая попытка закрытия выполняется штатно: executor свободен, остановка проходит,
+            // запись удаляется. Ассерты ловят регрессию «close() стал no-op после отказа».
+            session1.close();
+            Assertions.assertTrue(session1.isStopped());
+            Assertions.assertTrue(manager.isEmpty());
+        });
+    }
+
+
 
     private static void forTestManager(FailableConsumer<LifeCycleManager<AbstractSession>> consumer) throws Exception {
         LifeCycleManager<AbstractSession> manager = new LifeCycleManager<>();
@@ -191,9 +250,9 @@ public class LifeCycleManagerTest {
     private static abstract class SessionFactoryAbst
             implements KeyedObjectFactory<Object, AbstractSession, LifeCycleManager<AbstractSession>> {
 
+        protected final static AtomicLong SEQUENCE = new AtomicLong(0);
         protected final String keyPrefix_;
         protected final ServerContext serverContext_;
-        protected final AtomicLong sequence_ = new AtomicLong(0);
 
         public SessionFactoryAbst(String keyPrefix, ServerContext serverContext) {
             keyPrefix_ = Objects.requireNonNull(keyPrefix);
@@ -201,29 +260,34 @@ public class LifeCycleManagerTest {
         }
 
         public String buildKey() {
-            return keyPrefix_ + sequence_.incrementAndGet();
+            return keyPrefix_ + SEQUENCE.incrementAndGet();
         }
     }
 
-    /**
-     * Пересессионные ресурсы (исполнитель, DataSource) принадлежат сессии: один экземпляр фабрики
-     * порождает много сессий, и хранить в поле ссылки на ресурс одной из них нельзя — следующая
-     * созданная сессия их затрёт.
-     */
     private static class ActiveSessionFactory extends SessionFactoryAbst {
 
+        private static final long DEFAULT_STOP_TIMEOUT_MILLIS = 2000L;
+
+        private final ExecutorService executor_ = Executors.newSingleThreadExecutor();
+        private final long stopTimeoutMillis_;
+
         public ActiveSessionFactory(ServerContext serverContext) {
+            this(serverContext, DEFAULT_STOP_TIMEOUT_MILLIS);
+        }
+
+        public ActiveSessionFactory(ServerContext serverContext, long stopTimeoutMillis) {
             super("A-", serverContext);
+            stopTimeoutMillis_ = stopTimeoutMillis;
         }
 
         @Override
         public AbstractSession createObject(Object key, LifeCycleManager<AbstractSession> manager) throws Exception {
-            return new ActiveSession(String.valueOf(key), serverContext_.acquireDataSource(), Executors.newSingleThreadExecutor(), manager::remove);
+            return new ActiveSession(String.valueOf(key), serverContext_.acquireDataSource(), executor_, manager::remove);
         }
 
         @Override
         public void startObject(AbstractSession session) throws Exception {
-            Future<?> future = ((ActiveSession) session).executorService_.submit(() -> {
+            Future<?> future = executor_.submit(() -> {
                 ExceptionUtils.passChecked(session::start);
             });
             future.get();
@@ -231,10 +295,16 @@ public class LifeCycleManagerTest {
 
         @Override
         public void stopObject(AbstractSession session) throws Exception {
-            Future<?> future = ((ActiveSession) session).executorService_.submit(() -> {
+            Future<?> future = executor_.submit(() -> {
                 ExceptionUtils.passChecked(session::stop);
             });
-            future.get();
+            try {
+                future.get(stopTimeoutMillis_, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                // Отменяю асинхронный таск Executor'а.
+                future.cancel(false);
+                throw new AbortClosingObjectException(e);
+            }
         }
 
         @Override

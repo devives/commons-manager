@@ -20,6 +20,7 @@ import com.devives.commons.lang.ExceptionUtils;
 import com.devives.commons.lang.call.Try;
 import com.devives.commons.lang.function.FailableFunction1;
 import com.devives.commons.lang.function.FailableSupplier;
+import com.devives.commons.lang.ref.Ref;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -549,6 +550,10 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      * Replacement is not atomic: {@code doDeinitializeEntry} runs before {@code doInitializeEntry}.
      * If creation or startup of the new object fails, the previous object is <em>not</em> restored
      * and the {@code key} is removed from the manager; the failure is not rolled back.
+     * <p>
+     * If the previous object's closure is refused with {@link AbortClosingObjectException}, the
+     * replacement is cancelled: the refusal's cause propagates, the new object is not created and
+     * the {@code key} keeps its previous, still-running object.
      *
      * @param key     entry key whose object is replaced
      * @param factory object factory for the new object
@@ -603,7 +608,14 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
                     Try.runnable(() -> {
                         notifyEntryAdded(entry);
                     }).onCatch((th) -> {
-                        doStopObject(object, adapter);
+                        // Исключение остановки не должно подменять исходное исключение.
+                        // Error не ловим: сбежав из обработчика, он становится primary по правилу
+                        // merge TryRunnableScope (th присоединится через notLinked), CM-44.
+                        try {
+                            doStopObject(object, adapter, false);
+                        } catch (Exception e) {
+                            ExceptionUtils.addSuppressedUnlessSelf(th, e);
+                        }
                         throw th;
                     }).run();
                 }).onCatch((th) -> {
@@ -620,27 +632,38 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Deinitializes the object bound to the entry: notifies {@link #onEntryRemoving(Entry)}, stops it,
-     * removes and clears the entry from the manager, then destroys the object (CM-17). Errors of the
-     * removal and destroy phases are collected and thrown together.
+     * Deinitializes the object bound to the entry: stops it, notifies {@link #onEntryRemoving(Entry)}
+     * (informational — it cannot cancel the removal), removes and clears the entry from the manager,
+     * then destroys the object (CM-17). Errors of the stop, notify, removal and destroy phases are
+     * collected and thrown together.
      *
      * @param key   entry key
      * @param entry entry whose object is deinitialized
-     * @throws Exception if {@code onEntryRemoving} rejects the removal or the stop/destroy phases fail
+     * @throws Exception if the stop phase fails, {@code onEntryRemoving} throws or the removal/destroy phases fail.
+     *                   If the adapter refused to close the object, the removal is cancelled, the entry
+     *                   remains in the manager, and the original cause of the
+     *                   {@link AbortClosingObjectException} is rethrown
      */
     protected final void doDeinitializeEntry(K key, Entry<O> entry) throws Exception {
         beginKeyTransition(key);
         try {
             final ObjectAndAdapter<O> objectAndAdapter = entry.getObjectAndAdapter();
-            notifyEntryRemoving(entry);
-            Try.runnable(() -> {
-                doStopObject(objectAndAdapter.object, objectAndAdapter.adapter);
-            }).doFinally(() -> {
-                ExceptionUtils.collectAndThrow(
-                        () -> internalRemoveAndClearEntry(key),
-                        () -> internalDestroyObject(objectAndAdapter.object, objectAndAdapter.adapter)
-                );
-            }).run();
+            final Ref<Throwable> stopFailureRef = Ref.ofNullable(null);
+            try {
+                doStopObject(objectAndAdapter.object, objectAndAdapter.adapter, true);
+            } catch (AbortClosingObjectException e) {
+                throw ExceptionUtils.asUnchecked(AbortClosingObjectException.unwrapCause(e));
+            } catch (Throwable th) {
+                stopFailureRef.set(th);
+            }
+            ExceptionUtils.collectAndThrow(
+                    () -> stopFailureRef.ifPresent(throwable -> {
+                        throw ExceptionUtils.asUnchecked(throwable);
+                    }),
+                    () -> notifyEntryRemoving(entry),
+                    () -> internalRemoveAndClearEntry(key),
+                    () -> internalDestroyObject(objectAndAdapter.object, objectAndAdapter.adapter)
+            );
         } finally {
             endKeyTransition(key);
         }
@@ -753,7 +776,7 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      * ключей.
      * Ключи, упавшие на фазах остановки/уничтожения, всё равно удаляются с карты в finally-блоке
      * деинициализации (CM-21), поэтому бросок не оставляет таких ключей; остаётся только ключ,
-     * удаление которого отклонировано хуком {@code onEntryRemoving}.
+     * удаление которого отменил адаптер через {@link AbortClosingObjectException}.
      *
      * @param keys        удаляемые ключи; допустимо live-view (см. {@link #keysForIteration()}).
      * @param removedSink приёмник удалённых объектов либо {@code null}. Приёмник обязателен только
@@ -1033,11 +1056,15 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * This method is called before stopping the managed object and deleting the record.
+     * This method is called after the managed object has been stopped and before the record is
+     * deleted.
      * <p>
      * At the time of invocation, a write lock is set for the record.
      * <p>
-     * An exception thrown from this method will stop the remove of object and stop the current action.
+     * The callback is informational: an exception thrown from this method does not cancel the
+     * removal or the destruction; it is collected and thrown to the caller together with errors of
+     * the other deinitialization phases. Only {@link ManagedAdapter#stopObject(Object)} refusing
+     * with {@link AbortClosingObjectException} cancels the removal.
      * @param entry the record
      */
     protected void onEntryRemoving(Entry<O> entry) {
@@ -1071,8 +1098,11 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     /**
      * Starts the object: notifies {@link Hooks#onObjectStarting(Object)}, runs
      * {@link ManagedAdapter#startObject(Object)}, notifies {@link Hooks#onObjectStarted(Object)}.
-     * A failure of {@code onObjectStarted} stops the object first; any start-phase failure is reported
-     * via {@link #internalFailObject(Object, ManagedAdapter, Throwable)} and rethrown.
+     * A failure of {@code onObjectStarted} stops the object first via a non-cancellable
+     * {@link #doStopObject(Object, ManagedAdapter, boolean) stop}; the rollback stop failure is attached
+     * to the start failure as suppressed so the original error reaches the caller. Any start-phase
+     * failure is reported via {@link #internalFailObject(Object, ManagedAdapter, Throwable)} and
+     * rethrown.
      *
      * @param object  the object to start
      * @param adapter the adapter performing the start
@@ -1085,7 +1115,13 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
             Try.runnable(() -> {
                 hooks_.onObjectStarted(object);
             }).onCatch((th) -> {
-                internalStopObject(object, adapter);
+                try {
+                    doStopObject(object, adapter, false);
+                } catch (Exception e) {
+                    // Ошибка остановки не должна подменять исходную ошибку.
+                    // Error не ловим: merge TryRunnableScope делает его primary, th — suppressed (CM-44).
+                    ExceptionUtils.addSuppressedUnlessSelf(th, e);
+                }
                 throw th;
             }).run();
         }).onCatch((th) -> {
@@ -1109,17 +1145,56 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     /**
      * Stops the object via {@link #internalStopObject(Object, ManagedAdapter)}; a failure is reported
      * via {@link #internalFailObject(Object, ManagedAdapter, Throwable)} and rethrown.
+     * <p>
+     * This is a {@code cancellable} stop: {@link AbortClosingObjectException} is a controlled refusal,
+     * not a failure — it is rethrown as-is, with the refusal itself reported via
+     * {@link Hooks#onObjectFailure(Object, Throwable)}.
      *
      * @param object  the object to stop
      * @param adapter the adapter performing the stop
+     * @throws AbortClosingObjectException if the adapter refused to close the object
      * @throws Exception if the stop phase fails
+     * @deprecated 0.10.0 Use {@link #doStopObject(Object, ManagedAdapter, boolean)}
      */
+    @Deprecated
     protected final void doStopObject(O object, ManagedAdapter<O> adapter) throws Exception {
+        doStopObject(object, adapter, true);
+    }
+
+    /**
+     * Stops the object via {@link #internalStopObject(Object, ManagedAdapter)}; a failure is reported
+     * via {@link #internalFailObject(Object, ManagedAdapter, Throwable)} and rethrown.
+     * <p>
+     * When {@code cancellable} is {@code true}, {@link AbortClosingObjectException} is a controlled
+     * refusal, not a failure: it is rethrown as-is, with the refusal itself reported via
+     * {@link Hooks#onObjectFailure(Object, Throwable)}. When {@code false} — on rollback paths where
+     * the enclosing operation cannot be cancelled — a refusal has nothing to cancel: it is unwrapped
+     * to its cause (the wrapper's suppressed exceptions are attached to it) and handled as an
+     * ordinary stop failure, reported via {@link Hooks#onObjectFailure(Object, Throwable)} and thrown.
+     *
+     * @param object      the object to stop
+     * @param adapter     the adapter performing the stop
+     * @param cancellable whether {@link AbortClosingObjectException} may cancel the enclosing operation
+     * @throws AbortClosingObjectException if the adapter refused and {@code cancellable} is {@code true}
+     * @throws Exception                   if the stop phase fails
+     */
+    protected final void doStopObject(O object, ManagedAdapter<O> adapter, boolean cancellable) throws Exception {
         Try.runnable(() -> {
             internalStopObject(object, adapter);
         }).onCatch((th) -> {
-            internalFailObject(object, adapter, th);
-            throw th;
+            if (th instanceof AbortClosingObjectException) {
+                if (!cancellable) {
+                    // Не отменяемая остановка: разворачиваем в обычную ошибку.
+                    th = AbortClosingObjectException.unwrapCause((AbortClosingObjectException) th);
+                }
+            }
+            try {
+                internalFailObject(object, adapter, th);
+            } catch (Exception th2) {
+                // Ошибка обработки ошибки не должна подменять исходную ошибку.
+                ExceptionUtils.addSuppressedUnlessSelf(th, th2);
+            }
+            throw ExceptionUtils.asUnchecked(th);
         }).run();
     }
 
@@ -1127,20 +1202,42 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      * Runs the stop phase: notifies {@link Hooks#onObjectStopping(Object)}, stops the object via
      * {@link ManagedAdapter#stopObject(Object)}, notifies {@link Hooks#onObjectStopped(Object)}.
      * All steps run in one collecting scope, so failures are aggregated into a single thrown exception.
+     * <p>
+     * {@link AbortClosingObjectException} takes priority over collected hook failures: it is thrown as the
+     * primary exception with the collected failures attached as suppressed, and
+     * {@link Hooks#onObjectStopped(Object)} is not called.
      *
      * @param object  the object to stop
      * @param adapter the adapter performing the stop
+     * @throws AbortClosingObjectException if the adapter refused to close the object
      * @throws Exception if any stop-phase step failed
      */
     protected final void internalStopObject(final O object, final ManagedAdapter<O> adapter) throws Exception {
-        ExceptionUtils.collectAndThrow(
-                () -> hooks_.onObjectStopping(object),
-                () -> {
-                    // Исключение из адаптера будет направлено в #doObjectFailure() во внешнем методе.
-                    adapter.stopObject(object);
-                    hooks_.onObjectStopped(object);
-                }
-        );
+        List<Throwable> errors = new ArrayList<>();
+        try {
+            hooks_.onObjectStopping(object);
+        } catch (AbortClosingObjectException ace) {
+            throw ace;
+        } catch (Throwable th) {
+            errors.add(th);
+        }
+        try {
+            // Любое исключение адаптера, включая AbortClosingObjectException (контролируемый отказ),
+            // будет направлено в internalFailObject/onObjectFailure во внешнем doStopObject();
+            // cancellable определяет только форму: отказ as-is или развёрнутая причина.
+            adapter.stopObject(object);
+        } catch (Throwable th) {
+            for (Throwable error : errors) {
+                ExceptionUtils.addSuppressedUnlessSelf(th, error);
+            }
+            throw th;
+        }
+        try {
+            hooks_.onObjectStopped(object);
+        } catch (Throwable th) {
+            errors.add(th);
+        }
+        ExceptionUtils.throwCollected(errors);
     }
 
     /**

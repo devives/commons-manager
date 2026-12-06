@@ -103,7 +103,7 @@ public class HashManagerTest {
     }
 
     @Test
-    public void start_onStartedHookFailsAndRollbackStopFails_onObjectFailureCalledOnce() throws Exception {
+    public void start_onStartedHookFailsAndRollbackStopFails_originalErrorPrimaryAndBothFailuresReported() throws Exception {
         final AtomicInteger failureCounter = new AtomicInteger();
         final ManagedAdapter<Object> stopFailingAdapter = new ManagedAdapter<Object>() {
             @Override
@@ -129,12 +129,13 @@ public class HashManagerTest {
         final Manager<String, Object> manager = new HashManager<>(stopFailingAdapter, startedFailingHooks);
         final IllegalStateException thrown = Assertions.assertThrows(IllegalStateException.class,
                 () -> manager.computeIfAbsent("Item1", () -> new Object()));
-        // Primary — ошибка откатной остановки; исходная ошибка onObjectStarted не должна быть потеряна.
-        Assertions.assertEquals("Stop failure.", thrown.getMessage());
+        // Primary — исходная ошибка onObjectStarted; сбой откатной остановки — в suppressed и тоже
+        // доставлен через onObjectFailure (rollback-остановка некancelлируемая, отказ/сбой = обычный сбой).
+        Assertions.assertEquals("The onObjectStarted failure.", thrown.getMessage());
         Assertions.assertArrayEquals(
-                new String[]{"The onObjectStarted failure."},
+                new String[]{"Stop failure."},
                 Arrays.stream(thrown.getSuppressed()).map(Throwable::getMessage).toArray(String[]::new));
-        Assertions.assertEquals(1, failureCounter.get());
+        Assertions.assertEquals(2, failureCounter.get());
         Assertions.assertTrue(manager.isEmpty());
     }
 
