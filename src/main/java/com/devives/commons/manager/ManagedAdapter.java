@@ -44,7 +44,7 @@ public interface ManagedAdapter<O> {
      * {@link Manager.Hooks#onObjectStopped(Object)}, in the same collecting scope.
      *
      * @param object the object to stop
-     * @throws AbortClosingObjectException if the object cannot be closed right now — the removal is
+     * @throws StopRefusedException if the object cannot be closed right now — the removal is
      *                   cancelled: the entry stays in the manager, {@link #destroyObject(Object)} and
      *                   {@link Manager.Hooks#onObjectStopped(Object)} are skipped, the refusal itself
      *                   is notified via {@link Manager.Hooks#onObjectFailure(Object, Throwable)}, and

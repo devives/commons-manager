@@ -292,7 +292,7 @@ public class LifecycleHooksJournalTest {
         Assertions.assertArrayEquals(new String[]{"stopping", "stop", "failure"}, journal.toArray());
         // На деинициализации хук получает сам wrapper отказа — формой onObjectFailure различает отказ и сбой.
         Assertions.assertEquals(1, hooks.failures.size());
-        Assertions.assertTrue(hooks.failures.get(0) instanceof AbortClosingObjectException);
+        Assertions.assertTrue(hooks.failures.get(0) instanceof StopRefusedException);
         Assertions.assertTrue(manager.containsKey("Item1"));
         Assertions.assertSame(item, manager.getIfPresent("Item1"));
         Assertions.assertEquals(1, manager.size());
@@ -370,7 +370,7 @@ public class LifecycleHooksJournalTest {
         Assertions.assertEquals("stopObject aborted.", thrown.getSuppressed()[0].getMessage());
         Assertions.assertEquals(2, hooks.failures.size());
         // На rollback хук видит развёрнутую причину отказа, а не wrapper AbortClosingObjectException.
-        Assertions.assertFalse(hooks.failures.get(0) instanceof AbortClosingObjectException);
+        Assertions.assertFalse(hooks.failures.get(0) instanceof StopRefusedException);
         Assertions.assertEquals("stopObject aborted.", hooks.failures.get(0).getMessage());
         Assertions.assertEquals("onObjectStarted failure.", hooks.failures.get(1).getMessage());
         Assertions.assertArrayEquals(
@@ -739,7 +739,7 @@ public class LifecycleHooksJournalTest {
         public void stopObject(Object object) throws Exception {
             journal.add(event("stop", object));
             if (abortStopObject) {
-                throw new AbortClosingObjectException(
+                throw new StopRefusedException(
                         refusalCause != null ? refusalCause : new IllegalStateException("stopObject aborted."));
             }
             if (failStopObject) {

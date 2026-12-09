@@ -19,7 +19,7 @@ package com.devives.commons.manager.lifecycle;
 import com.devives.commons.lang.ExceptionUtils;
 import com.devives.commons.lang.function.FailableConsumer;
 import com.devives.commons.lang.reflection.ProxyBuilder;
-import com.devives.commons.manager.AbortClosingObjectException;
+import com.devives.commons.manager.StopRefusedException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -303,7 +303,7 @@ public class LifeCycleManagerTest {
             } catch (TimeoutException e) {
                 // Отменяю асинхронный таск Executor'а.
                 future.cancel(false);
-                throw new AbortClosingObjectException(e);
+                throw new StopRefusedException(e);
             }
         }
 

@@ -41,7 +41,7 @@ import java.util.stream.Stream;
  * as an ordinary stop failure, reported via {@link Manager.Hooks#onObjectFailure(Object, Throwable)} and
  * attached as suppressed to the original initialization error.
  */
-public class AbortClosingObjectException extends ManagerException {
+public class StopRefusedException extends ManagerException {
 
     private static final long serialVersionUID = 4711506479552900176L;
 
@@ -51,11 +51,11 @@ public class AbortClosingObjectException extends ManagerException {
      * @param cause the original cause of the refusal, must not be {@code null}
      * @throws NullPointerException if {@code cause} is {@code null}
      */
-    public AbortClosingObjectException(Throwable cause) {
+    public StopRefusedException(Throwable cause) {
         super(Objects.requireNonNull(cause, "cause"));
     }
 
-    public static Throwable unwrapCause(AbortClosingObjectException ace) {
+    public static Throwable unwrapCause(StopRefusedException ace) {
         final Throwable cause = ace.getCause();
         // Переносим только недостижимые из cause экземпляры: иначе addSuppressed замыкает граф
         // (обёртка хука, чьё cause — сам ace) либо дублирует перенос при повторном отказе тем же
