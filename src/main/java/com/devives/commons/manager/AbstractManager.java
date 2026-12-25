@@ -606,7 +606,7 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
                 Try.runnable(() -> {
                     doStartObject(object, adapter);
                     Try.runnable(() -> {
-                        notifyEntryAdded(entry);
+                        notifyEntryAdded(key, entry);
                     }).onCatch((th) -> {
                         // Исключение остановки не должно подменять исходное исключение.
                         // Error не ловим: сбежав из обработчика, он становится primary по правилу
@@ -660,8 +660,9 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
                     () -> stopFailureRef.ifPresent(throwable -> {
                         throw ExceptionUtils.asUnchecked(throwable);
                     }),
-                    () -> notifyEntryRemoving(entry),
+                    () -> notifyEntryRemoving(key, entry),
                     () -> internalRemoveAndClearEntry(key),
+                    () -> notifyEntryRemoved(key, entry),
                     () -> internalDestroyObject(objectAndAdapter.object, objectAndAdapter.adapter)
             );
         } finally {
@@ -1020,9 +1021,10 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     /**
      * Вызывается после старта и добавления объекта в менеджер, но перед снятием блокировки.
      *
+     * @param key
      * @param entry added {@link Entry}
      */
-    protected final void notifyEntryAdded(Entry<O> entry) {
+    protected final void notifyEntryAdded(K key, Entry<O> entry) {
         onEntryAdded(entry);
     }
 
@@ -1051,7 +1053,24 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      *
      * @param entry the record
      */
-    protected final void notifyEntryRemoving(Entry<O> entry) {
+    protected final void notifyEntryRemoving(K key, Entry<O> entry) {
+        onEntryRemoving(key, entry);
+    }
+
+    /**
+     * This method is called after the managed object has been stopped and before the record is
+     * deleted.
+     * <p>
+     * At the time of invocation, a write lock is set for the record.
+     * <p>
+     * The callback is informational: an exception thrown from this method does not cancel the
+     * removal or the destruction; it is collected and thrown to the caller together with errors of
+     * the other deinitialization phases. Only {@link ManagedAdapter#stopObject(Object)} refusing
+     * with {@link StopRefusedException} cancels the removal.
+     * @param key the key
+     * @param entry the record
+     */
+    protected void onEntryRemoving(K key, Entry<O> entry) {
         onEntryRemoving(entry);
     }
 
@@ -1065,9 +1084,58 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      * removal or the destruction; it is collected and thrown to the caller together with errors of
      * the other deinitialization phases. Only {@link ManagedAdapter#stopObject(Object)} refusing
      * with {@link StopRefusedException} cancels the removal.
+     *
+     * @param entry the record
+     * @deprecated 0.10.2 Use {@link AbstractManager#onEntryRemoving(Object, Entry)}.
+     */
+    @Deprecated
+    protected void onEntryRemoving(Entry<O> entry) {
+
+    }
+
+    /**
+     * Notifies that the record is removed by invoking {@link #onEntryRemoved(Object, Entry)}.
+     *
      * @param entry the record
      */
-    protected void onEntryRemoving(Entry<O> entry) {
+    protected final void notifyEntryRemoved(K key, Entry<O> entry) {
+        onEntryRemoved(key, entry);
+    }
+
+    /**
+     * This method is called after the managed object has been stopped and before the record is
+     * deleted.
+     * <p>
+     * At the time of invocation, a write lock is set for the record.
+     * <p>
+     * The callback is informational: an exception thrown from this method does not cancel the
+     * removal or the destruction; it is collected and thrown to the caller together with errors of
+     * the other deinitialization phases. Only {@link ManagedAdapter#stopObject(Object)} refusing
+     * with {@link StopRefusedException} cancels the removal.
+     *
+     * @param key   the key
+     * @param entry the record
+     */
+    protected void onEntryRemoved(K key, Entry<O> entry) {
+        onEntryRemoved(entry);
+    }
+
+    /**
+     * This method is called after the managed object has been stopped and before the record is
+     * deleted.
+     * <p>
+     * At the time of invocation, a write lock is set for the record.
+     * <p>
+     * The callback is informational: an exception thrown from this method does not cancel the
+     * removal or the destruction; it is collected and thrown to the caller together with errors of
+     * the other deinitialization phases. Only {@link ManagedAdapter#stopObject(Object)} refusing
+     * with {@link StopRefusedException} cancels the removal.
+     *
+     * @param entry the record
+     * @deprecated 0.10.2 Use {@link AbstractManager#onEntryRemoved(Object, Entry)}.
+     */
+    @Deprecated
+    protected void onEntryRemoved(Entry<O> entry) {
 
     }
 
