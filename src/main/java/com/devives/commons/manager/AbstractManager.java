@@ -480,7 +480,7 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      *
      * @return the hooks passed to the constructor
      */
-    protected final Hooks<K, O> getHooks() {
+    protected Hooks<K, O> getHooks() {
         return hooks_;
     }
 
@@ -1155,7 +1155,7 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
                 factory.createObject(),
                 String.format("The object factory for key '%s' returned null.", key));
         Try.runnable(() -> {
-            hooks_.onObjectCreated(key, object);
+            getHooks().onObjectCreated(key, object);
         }).onCatch((th) -> {
             internalDestroyObject(object, adapter);
             throw th;
@@ -1178,10 +1178,10 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      */
     protected final void doStartObject(O object, ManagedAdapter<O> adapter) throws Exception {
         Try.runnable(() -> {
-            hooks_.onObjectStarting(object);
+            getHooks().onObjectStarting(object);
             adapter.startObject(object);
             Try.runnable(() -> {
-                hooks_.onObjectStarted(object);
+                getHooks().onObjectStarted(object);
             }).onCatch((th) -> {
                 try {
                     doStopObject(object, adapter, false);
@@ -1283,7 +1283,7 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     protected final void internalStopObject(final O object, final ManagedAdapter<O> adapter) throws Exception {
         List<Throwable> errors = new ArrayList<>();
         try {
-            hooks_.onObjectStopping(object);
+            getHooks().onObjectStopping(object);
         } catch (StopRefusedException ace) {
             throw ace;
         } catch (Throwable th) {
@@ -1301,7 +1301,7 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
             throw th;
         }
         try {
-            hooks_.onObjectStopped(object);
+            getHooks().onObjectStopped(object);
         } catch (Throwable th) {
             errors.add(th);
         }
@@ -1319,9 +1319,9 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      */
     protected final void internalDestroyObject(O object, ManagedAdapter<O> adapter) throws Exception {
         ExceptionUtils.collectAndThrow(
-                () -> hooks_.onObjectDestroying(object),
+                () -> getHooks().onObjectDestroying(object),
                 () -> adapter.destroyObject(object),
-                () -> hooks_.onObjectDestroyed(object)
+                () -> getHooks().onObjectDestroyed(object)
         );
     }
 
