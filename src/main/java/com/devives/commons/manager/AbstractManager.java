@@ -662,8 +662,8 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
                     }),
                     () -> notifyEntryRemoving(key, entry),
                     () -> internalRemoveAndClearEntry(key),
-                    () -> notifyEntryRemoved(key, entry),
-                    () -> internalDestroyObject(objectAndAdapter.object, objectAndAdapter.adapter)
+                    () -> internalDestroyObject(objectAndAdapter.object, objectAndAdapter.adapter),
+                    () -> notifyEntryRemoved(key, entry)
             );
         } finally {
             endKeyTransition(key);
