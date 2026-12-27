@@ -32,7 +32,19 @@ import java.util.function.Supplier;
 import static com.devives.commons.manager.Manager.*;
 
 /**
- * Абстрактная реализация менеджера объектов с жизненным циклом: создание, запуск, остановка, уничтожение.
+ * Abstract implementation of a manager of objects with a lifecycle: creation, start, stop, destruction.
+ * <p>
+ * A key's lifecycle runs under a per-key lock from the {@link LockSource}: the initialization phases
+ * ({@link #doInitializeEntry}, invoked from {@link #doComputeIfAbsent} and {@link #doReplace}) and the
+ * deinitialization phases ({@link #doDeinitializeEntry}) run under the key's write lock, obtaining a
+ * reference runs under its read lock. Thread-safety is defined by the chosen lock source (the
+ * single-argument constructor uses the noop one). The order of the deinitialization phases, their
+ * errors, and the only removal-cancelling situation ({@link StopRefusedException} at the stop phase)
+ * are documented at {@link #doDeinitializeEntry}.
+ * <p>
+ * Extension points: {@link ManagedAdapter} — the start/stop/destroy phases of an object, {@link Hooks} —
+ * object lifecycle events, {@code onEntryGot}/{@code onEntryAdded}/{@code onEntryRemoving}/{@code
+ * onEntryRemoved} — record events.
  *
  * @param <K> type of key
  * @param <O> type of managed object
@@ -165,9 +177,9 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Return unmodifiable collection of values contained in manager.
+     * Returns an unmodifiable collection view of the managed objects.
      *
-     * @return Unmodifiable collection of values
+     * @return unmodifiable collection of managed objects
      */
     public Collection<O> values() {
         Collection<O> vals = values_;
@@ -382,11 +394,11 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Возвращает объект по ключу, перечитывая запись под read-локом ключа и уведомляя
-     * {@link #onEntryGot(Entry)}, если объект найден.
+     * Returns the object for the key, re-reading the entry under the key's read lock and notifying
+     * {@link #onEntryGot(Entry)} when the object is found.
      *
-     * @param key ключ объекта
-     * @return найденный объект или {@code null}.
+     * @param key entry key
+     * @return the found object or {@code null}.
      */
     protected O doGet(K key) {
         try {
@@ -407,12 +419,12 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Возвращает объект по ключу, оптимистично захватив запись до блокировки (CM-20): снимок,
-     * а не гарантия присутствия.
+     * Returns the object for the key, having optimistically captured the entry before locking
+     * (CM-20): a snapshot, not a presence guarantee.
      *
-     * @param key    ключ объекта
-     * @param notify флаг, указывает на необходимость вызова внутреннего события {@link #onEntryGot(Entry)}.
-     * @return найденный объект или null.
+     * @param key    entry key
+     * @param notify whether the internal {@link #onEntryGot(Entry)} notification must be invoked.
+     * @return the found object or {@code null}.
      */
     protected O doGetIfPresent(K key, boolean notify) {
         O result = null;
@@ -632,17 +644,25 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Deinitializes the object bound to the entry: stops it, notifies {@link #onEntryRemoving(Entry)}
-     * (informational — it cannot cancel the removal), removes and clears the entry from the manager,
-     * then destroys the object (CM-17). Errors of the stop, notify, removal and destroy phases are
-     * collected and thrown together.
+     * Deinitializes the object bound to the entry. The phases run in this order: stop,
+     * {@link #onEntryRemoving(Object, Entry)} notification (informational), removal and clearing
+     * of the entry, destroy, {@link #onEntryRemoved(Object, Entry)} notification — destroy runs
+     * after the entry has left the manager (CM-17).
+     * <p>
+     * This method is the only place where a removal can be cancelled: when the stop phase throws
+     * {@link StopRefusedException} (a refusal by {@link ManagedAdapter#stopObject(Object)} or
+     * {@link Manager.Hooks#onObjectStopping(Object)}), the remaining phases do not run — the entry
+     * stays in the manager with its object, and the original cause of the refusal is rethrown.
+     * <p>
+     * Any other failure (a stop error, a throwing notification, a removal or destroy error) does
+     * not interrupt the pipeline: every phase runs, and the collected errors are thrown to the
+     * caller together (CM-21).
      *
      * @param key   entry key
      * @param entry entry whose object is deinitialized
-     * @throws Exception if the stop phase fails, {@code onEntryRemoving} throws or the removal/destroy phases fail.
-     *                   If the adapter refused to close the object, the removal is cancelled, the entry
-     *                   remains in the manager, and the original cause of the
-     *                   {@link StopRefusedException} is rethrown
+     * @throws Exception if the stop was refused — the removal is cancelled and the refusal's
+     *                   original cause is rethrown; otherwise if any phase failed, with the phase
+     *                   errors collected and thrown together
      */
     protected final void doDeinitializeEntry(K key, Entry<O> entry) throws Exception {
         beginKeyTransition(key);
@@ -692,11 +712,16 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
+     * Deinitializes the object bound to the entry via {@link #doDeinitializeEntry(Object, Entry)}
+     * and returns it. Returns {@code null} without deinitializing when the entry has no bound
+     * object (e.g. it was deinitialized concurrently — CM-19).
+     * <p>
      * The method is called after a write lock is set.
+     *
      * @param key   key
      * @param entry object entry
      * @return the removed object or {@code null}.
-     * @throws Exception when stopping of the object is failed.
+     * @throws Exception if the deinitialization failed (see {@link #doDeinitializeEntry(Object, Entry)}).
      */
     protected final O doRemoveEntry(K key, Entry<O> entry) throws Exception {
         O result = null;
@@ -753,38 +778,37 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Источник ключей для обходов, которые обязаны переживать структурные изменения карты во время
-     * итерации: массовое удаление {@link #doRemoveAll()}/{@link #doClear()} и
-     * {@link #forEach(BiConsumer)} (action которого может изменять менеджер).
+     * Source of keys for traversals that must survive structural map changes during iteration: the
+     * bulk removal {@link #doRemoveAll()}/{@link #doClear()} and {@link #forEach(BiConsumer)} (whose
+     * action may modify the manager).
      * <p>
-     * Реализации на небезопасных картах (например {@code HashMap}) обязаны вернуть снимок ключей:
-     * обход live-view при изменении карты бросает {@code ConcurrentModificationException}.
-     * Потокобезопасные реализации могут вернуть слабосогласованное live-view — вызывающие не должны
-     * полагаться на то, будут ли добавленные в ходе обхода ключи видны или нет.
+     * Implementations over non-concurrent maps (e.g. {@code HashMap}) must return a snapshot of the
+     * keys: traversing a live view while the map is modified throws
+     * {@code ConcurrentModificationException}. Thread-safe implementations may return a
+     * weakly-consistent live view — callers must not rely on whether keys added during the traversal
+     * are visible or not.
      *
-     * @return ключи для обхода, переживающего мутацию карты во время итерации.
+     * @return keys for a traversal that survives a map mutation during iteration.
      */
     protected abstract Iterable<K> keysForIteration();
 
     /**
-     * Протокол массового удаления: удаляет каждый ключ через {@link #doRemove(Object)}, продолжая
-     * обработку при ошибках.
+     * Bulk removal protocol: removes each key via {@link #doRemove(Object)}, continuing on errors.
      * <p>
-     * {@link VirtualMachineError} прерывает операцию немедленно. Любая другая ошибка собирается в
-     * {@code ManagerException("Error while removing key: '<key>'")}; единственная собранная ошибка
-     * пробрасывается как есть, несколько агрегируются в
-     * {@code ManagerException("Errors occurred while removing keys: [...]")} с подавленными ошибками
-     * ключей.
-     * Ключи, упавшие на фазах остановки/уничтожения, всё равно удаляются с карты в finally-блоке
-     * деинициализации (CM-21), поэтому бросок не оставляет таких ключей; остаётся только ключ,
-     * удаление которого отменил адаптер через {@link StopRefusedException}.
+     * A {@link VirtualMachineError} aborts the operation immediately. Any other error is collected
+     * into {@code ManagerException("Error while removing key: '<key>'")}; a single collected error is
+     * rethrown as-is, several are aggregated into
+     * {@code ManagerException("Errors occurred while removing keys: [...]")} with the per-key errors
+     * attached as suppressed. Keys that failed in the stop/destroy phases are still taken off the map
+     * in the deinitialization finally block (CM-21), so a throw leaves no such keys behind; only a key
+     * whose removal the adapter cancelled with {@link StopRefusedException} remains.
      *
-     * @param keys        удаляемые ключи; допустимо live-view (см. {@link #keysForIteration()}).
-     * @param removedSink приёмник удалённых объектов либо {@code null}. Приёмник обязателен только
-     *                    там, где список удалённых входит в контракт ({@link #doRemoveAll()});
-     *                    {@link #doClear()} передаёт {@code null}: накапливать ссылки на все
-     *                    уничтоженные объекты до конца операции на больших менеджерах —
-     *                    непрофильная нагрузка на память.
+     * @param keys        keys to remove; a live view is allowed (see {@link #keysForIteration()}).
+     * @param removedSink sink for the removed objects or {@code null}. The sink is required only
+     *                    where the list of removed objects is part of the contract
+     *                    ({@link #doRemoveAll()}); {@link #doClear()} passes {@code null}: retaining
+     *                    references to every destroyed object until the operation ends is an
+     *                    unprofiled memory burden on large managers.
      */
     private void doRemoveKeys(Iterable<K> keys, Consumer<O> removedSink) {
         final List<ManagerException> exceptionList = new ArrayList<>();
@@ -813,37 +837,37 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Устанавливает лок ключа через {@link LockSource#acquire(Object)}.
+     * Acquires the lock for the key via {@link LockSource#acquire(Object)}.
      *
-     * @param key ключ
-     * @return лок ключа
+     * @param key key
+     * @return the lock for the key
      */
     protected final Lock acquireLock(K key) {
         return lockSource_.acquire(key);
     }
 
     /**
-     * Снимает лок ключа через {@link LockSource#release(Object)}.
+     * Releases the lock for the key via {@link LockSource#release(Object)}.
      *
-     * @param key ключ
+     * @param key key
      */
     protected final void releaseLock(K key) {
         lockSource_.release(key);
     }
 
     /**
-     * Владелец протокола per-key блокировки (CM-15): устанавливает лок ключа через
-     * {@link #acquireLock(Object)} и гарантирует ровно один {@link #releaseLock(Object)} при любом
-     * исходе {@code action}. Инвариант «каждому acquire — release» живёт здесь и больше нигде:
-     * методы менеджера не переписывают протокол, а вызывают {@link #withReadLock(Lock, FailableSupplier)},
-     * {@link #withWriteLock(Lock, FailableSupplier)} и {@link #withUpgradedLock(Lock, FailableSupplier)}
-     * внутри {@code action}.
+     * Owner of the per-key locking protocol (CM-15): acquires the key lock via
+     * {@link #acquireLock(Object)} and guarantees exactly one {@link #releaseLock(Object)} whatever
+     * the outcome of {@code action}. The "every acquire has a release" invariant lives here and
+     * nowhere else: the manager methods do not reimplement the protocol, they call
+     * {@link #withReadLock(Lock, FailableSupplier)}, {@link #withWriteLock(Lock, FailableSupplier)}
+     * and {@link #withUpgradedLock(Lock, FailableSupplier)} inside {@code action}.
      *
-     * @param <R>    тип результата операции
-     * @param key    ключ
-     * @param action тело операции, получающее лок ключа
-     * @return результат {@code action}
-     * @throws Exception если бросило {@code action} (или источник локов) — release выполняется в finally
+     * @param <R>    result type of the operation
+     * @param key    key
+     * @param action operation body receiving the key lock
+     * @return the result of {@code action}
+     * @throws Exception if {@code action} (or the lock source) throws — release runs in finally
      */
     protected final <R> R withKeyLock(K key, FailableFunction1<Lock, R> action) throws Exception {
         final Lock entryLock = acquireLock(key);
@@ -855,14 +879,14 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Владелец пары lockRead/unlockRead: снятие строго в finally. Выполняет {@code action} под read-локом
-     * записи.
+     * Owner of the lockRead/unlockRead pair: unlock strictly in finally. Runs {@code action} under the
+     * entry's read lock.
      *
-     * @param <R>       тип результата {@code action}
-     * @param entryLock лок записи (ключа)
-     * @param action    тело секции чтения
-     * @return результат {@code action}
-     * @throws Exception если бросило {@code action} — unlockRead выполняется в finally
+     * @param <R>       result type of {@code action}
+     * @param entryLock entry (key) lock
+     * @param action    read-section body
+     * @return the result of {@code action}
+     * @throws Exception if {@code action} throws — unlockRead runs in finally
      */
     protected final <R> R withReadLock(Lock entryLock, FailableSupplier<R> action) throws Exception {
         entryLock.lockRead();
@@ -874,14 +898,14 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Владелец пары lockWrite/unlockWrite: снятие строго в finally. Выполняет {@code action} под write-локом
-     * записи.
+     * Owner of the lockWrite/unlockWrite pair: unlock strictly in finally. Runs {@code action} under the
+     * entry's write lock.
      *
-     * @param <R>       тип результата {@code action}
-     * @param entryLock лок записи (ключа)
-     * @param action    тело секции записи
-     * @return результат {@code action}
-     * @throws Exception если бросило {@code action} — unlockWrite выполняется в finally
+     * @param <R>       result type of {@code action}
+     * @param entryLock entry (key) lock
+     * @param action    write-section body
+     * @return the result of {@code action}
+     * @throws Exception if {@code action} throws — unlockWrite runs in finally
      */
     protected final <R> R withWriteLock(Lock entryLock, FailableSupplier<R> action) throws Exception {
         entryLock.lockWrite();
@@ -893,18 +917,19 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Владелец пары upgradeLock/downgradeLock: downgrade — строго в finally, сразу после секции.
+     * Owner of the upgradeLock/downgradeLock pair: downgrade strictly in finally, right after the
+     * section.
      * <p>
-     * {@link Lock#upgradeLock()} вызывается вне {@code try}: при его броске {@code downgradeLock()}
-     * не вызывается — по контракту {@link Lock#upgradeLock()} реализация обязана сама восстановить
-     * read-аквизицию, которую внешний {@link #withReadLock(Lock, FailableSupplier)} уравновесит единственным
-     * {@code unlockRead()}.
+     * {@link Lock#upgradeLock()} is called outside the {@code try}: if it throws, {@code downgradeLock()}
+     * is not called — by the {@link Lock#upgradeLock()} contract the implementation must itself restore
+     * the read acquisition that the outer {@link #withReadLock(Lock, FailableSupplier)} will balance
+     * with its single {@code unlockRead()}.
      *
-     * @param <R>       тип результата {@code action}
-     * @param entryLock лок записи (ключа), чей read-лок вызывающий поток уже удерживает
-     * @param action    тело секции, выполняемой под апгрейднутым локом
-     * @return результат {@code action}
-     * @throws Exception если бросило {@code action} — downgradeLock выполняется в finally
+     * @param <R>       result type of {@code action}
+     * @param entryLock entry (key) lock whose read lock the calling thread already holds
+     * @param action    section body to run under the upgraded lock
+     * @return the result of {@code action}
+     * @throws Exception if {@code action} throws — downgradeLock runs in finally
      */
     protected final <R> R withUpgradedLock(Lock entryLock, FailableSupplier<R> action) throws Exception {
         entryLock.upgradeLock();
@@ -1019,10 +1044,10 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Вызывается после старта и добавления объекта в менеджер, но перед снятием блокировки.
+     * Notifies that the entry has been added by invoking {@link #onEntryAdded(Entry)}.
      *
-     * @param key
-     * @param entry added {@link Entry}
+     * @param key   entry key
+     * @param entry the record
      */
     protected final void notifyEntryAdded(K key, Entry<O> entry) {
         onEntryAdded(entry);
@@ -1049,8 +1074,9 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Notifies that the record is being removed by invoking {@link #onEntryRemoving(Entry)}.
+     * Notifies that the record is being removed by invoking {@link #onEntryRemoving(Object, Entry)}.
      *
+     * @param key   entry key
      * @param entry the record
      */
     protected final void notifyEntryRemoving(K key, Entry<O> entry) {
@@ -1058,16 +1084,20 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * This method is called after the managed object has been stopped and before the record is
-     * deleted.
+     * This method is called after the managed object's stop phase and before the record is removed
+     * from the manager. The callback also runs when the stop phase failed: a stop error does not
+     * cancel the removal or the destruction, and is thrown to the caller together with the errors
+     * of the other deinitialization phases.
      * <p>
      * At the time of invocation, a write lock is set for the record.
      * <p>
-     * The callback is informational: an exception thrown from this method does not cancel the
-     * removal or the destruction; it is collected and thrown to the caller together with errors of
-     * the other deinitialization phases. Only {@link ManagedAdapter#stopObject(Object)} refusing
-     * with {@link StopRefusedException} cancels the removal.
-     * @param key the key
+     * The callback is informational: an exception thrown from this method is collected and thrown
+     * the same way — it cannot cancel the removal. The only way to cancel a removal is a
+     * {@link StopRefusedException} thrown by the stop phase preceding this callback
+     * ({@link ManagedAdapter#stopObject(Object)} or {@link Manager.Hooks#onObjectStopping(Object)});
+     * see {@link #doDeinitializeEntry(Object, Entry)}.
+     *
+     * @param key   entry key
      * @param entry the record
      */
     protected void onEntryRemoving(K key, Entry<O> entry) {
@@ -1075,18 +1105,12 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * This method is called after the managed object has been stopped and before the record is
-     * deleted.
-     * <p>
-     * At the time of invocation, a write lock is set for the record.
-     * <p>
-     * The callback is informational: an exception thrown from this method does not cancel the
-     * removal or the destruction; it is collected and thrown to the caller together with errors of
-     * the other deinitialization phases. Only {@link ManagedAdapter#stopObject(Object)} refusing
-     * with {@link StopRefusedException} cancels the removal.
+     * Legacy signature of {@link #onEntryRemoving(Object, Entry)}: invoked by its default
+     * implementation, so existing overrides keep working. The callback contract is defined in
+     * {@link #onEntryRemoving(Object, Entry)}.
      *
      * @param entry the record
-     * @deprecated 0.10.2 Use {@link AbstractManager#onEntryRemoving(Object, Entry)}.
+     * @deprecated 0.10.2 Use {@link #onEntryRemoving(Object, Entry)}.
      */
     @Deprecated
     protected void onEntryRemoving(Entry<O> entry) {
@@ -1094,8 +1118,9 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * Notifies that the record is removed by invoking {@link #onEntryRemoved(Object, Entry)}.
+     * Notifies that the record has been removed by invoking {@link #onEntryRemoved(Object, Entry)}.
      *
+     * @param key   entry key
      * @param entry the record
      */
     protected final void notifyEntryRemoved(K key, Entry<O> entry) {
@@ -1103,17 +1128,19 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * This method is called after the managed object has been stopped and before the record is
-     * deleted.
+     * This method is called at the end of the deinitialization: the record has already been removed
+     * from the manager and cleared, and the managed object has been destroyed — after the full
+     * release of the resources associated with it. The callback also runs when the preceding phases
+     * failed.
      * <p>
-     * At the time of invocation, a write lock is set for the record.
+     * At the time of invocation, a write lock is set for the record; {@link Entry#getObject()}
+     * already returns {@code null}.
      * <p>
-     * The callback is informational: an exception thrown from this method does not cancel the
-     * removal or the destruction; it is collected and thrown to the caller together with errors of
-     * the other deinitialization phases. Only {@link ManagedAdapter#stopObject(Object)} refusing
-     * with {@link StopRefusedException} cancels the removal.
+     * The callback is informational: an exception thrown from this method does not undo the
+     * removal; it is collected and thrown to the caller together with the errors of the other
+     * deinitialization phases (see {@link #doDeinitializeEntry(Object, Entry)}).
      *
-     * @param key   the key
+     * @param key   entry key
      * @param entry the record
      */
     protected void onEntryRemoved(K key, Entry<O> entry) {
@@ -1121,18 +1148,12 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
     }
 
     /**
-     * This method is called after the managed object has been stopped and before the record is
-     * deleted.
-     * <p>
-     * At the time of invocation, a write lock is set for the record.
-     * <p>
-     * The callback is informational: an exception thrown from this method does not cancel the
-     * removal or the destruction; it is collected and thrown to the caller together with errors of
-     * the other deinitialization phases. Only {@link ManagedAdapter#stopObject(Object)} refusing
-     * with {@link StopRefusedException} cancels the removal.
+     * Legacy signature of {@link #onEntryRemoved(Object, Entry)}: invoked by its default
+     * implementation, so existing overrides keep working. The callback contract is defined in
+     * {@link #onEntryRemoved(Object, Entry)}.
      *
      * @param entry the record
-     * @deprecated 0.10.2 Use {@link AbstractManager#onEntryRemoved(Object, Entry)}.
+     * @deprecated 0.10.2 Use {@link #onEntryRemoved(Object, Entry)}.
      */
     @Deprecated
     protected void onEntryRemoved(Entry<O> entry) {
