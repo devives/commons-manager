@@ -422,7 +422,7 @@ public interface Manager<K, O> {
          *                   {@link #onObjectStopped(Object)} are still attempted and the exceptions are
          *                   aggregated and propagated to the caller as-is. The removal is not cancelled
          */
-        default void onObjectStopping(O object) throws Exception {
+        default void onObjectStopping(O object) throws StopRefusedException, Exception {
 
         }
 

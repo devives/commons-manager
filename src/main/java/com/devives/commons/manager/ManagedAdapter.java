@@ -55,7 +55,7 @@ public interface ManagedAdapter<O> {
      *                   {@link Manager.Hooks#onObjectFailure(Object, Throwable)} on the deinitialization
      *                   path as well as during rollback of a failed initialization
      */
-    void stopObject(O object) throws Exception;
+    void stopObject(O object) throws StopRefusedException, Exception;
 
     /**
      * Destroys the object, releasing its resources. The default implementation does nothing.

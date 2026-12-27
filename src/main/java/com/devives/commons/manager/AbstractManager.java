@@ -1301,7 +1301,7 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
      * @throws StopRefusedException if the adapter refused to close the object
      * @throws Exception if any stop-phase step failed
      */
-    protected final void internalStopObject(final O object, final ManagedAdapter<O> adapter) throws Exception {
+    protected final void internalStopObject(final O object, final ManagedAdapter<O> adapter) throws StopRefusedException, Exception {
         List<Throwable> errors = new ArrayList<>();
         try {
             getHooks().onObjectStopping(object);
@@ -1311,7 +1311,7 @@ public abstract class AbstractManager<K, O> implements Manager<K, O> {
             errors.add(th);
         }
         try {
-            // Любое исключение адаптера, включая AbortClosingObjectException (контролируемый отказ),
+            // Любое исключение адаптера, включая StopRefusedException (контролируемый отказ),
             // будет направлено в internalFailObject/onObjectFailure во внешнем doStopObject();
             // cancellable определяет только форму: отказ as-is или развёрнутая причина.
             adapter.stopObject(object);
